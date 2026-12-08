@@ -21,6 +21,14 @@ export const VOLLEY_LEAGUES = Object.freeze({
     source: "CBV · Superliga Feminina",
     standingsSource: "CBV · classificação oficial feminina",
   },
+  "club-world-women": {
+    name: "Mundial de Clubes Feminino",
+    gender: "feminino",
+    url: "https://www.volleyballworld.com/volleyball/competitions/club-world-championship-women/schedule",
+    source: "Volleyball World · Mundial de Clubes Feminino",
+    standingsSource:
+      "Volleyball World · classificação do Mundial de Clubes Feminino",
+  },
 });
 export const volleyLeague = (league) => VOLLEY_LEAGUES[league] || VOLLEY_LEAGUES["superliga-men"];
 const image = (v) => {
