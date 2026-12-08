@@ -418,6 +418,44 @@ export const BRAZIL_CHANNEL_GUIDES = [
   { id: 'xsports', name: 'Xsports', url: 'https://www.xsports.com.br/', badge: 'X', access: 'check' },
   { id: 'tnt', name: 'TNT Sports', url: 'https://tntsports.com.br/', badge: 'TNT' },
 ].map(l => ({ access: 'subscription', ...l, country: 'BR', kind: 'guide', note: 'Consulte a programação oficial. A presença neste guia não confirma a transmissão deste jogo.', sourceUrl: l.url }));
+
+// Curated competitions can confirm the Brazilian channels of an individual
+// match even after it has finished. getWatchOptions intentionally hides the
+// guide for finished games, so those modules use this helper instead.
+export function confirmedMatchWatch(
+  names,
+  sourceUrl,
+  reviewedAt = WATCH_REVIEWED_AT,
+  extraLinks = [],
+) {
+  const channels = matchChannels({ broadcasts: [{ country: "BR", names }] }).map(
+    (link) => ({
+      ...link,
+      sourceUrl,
+      note:
+        "Transmissão anunciada para esta partida no Brasil. Confira a programação oficial.",
+    }),
+  );
+  const links = [
+    ...new Map(
+      [...channels, ...extraLinks].map((link) => [link.id, link]),
+    ).values(),
+  ];
+  return {
+    country: "BR",
+    regionLabel: "Brasil",
+    scope: "match",
+    confirmedForMatch: links.length > 0,
+    brazilStatus: links.length ? "listed" : "unknown",
+    reviewedAt,
+    links,
+    brazilGuides: BRAZIL_CHANNEL_GUIDES,
+    international: [],
+    consultationLinks: [],
+    message:
+      "Transmissão anunciada para esta partida no Brasil. A programação pode mudar.",
+  };
+}
 const CHANNELS = [
   {pattern: /^(?:YouTube\s*[-·:]?\s*)?Canal\s*Gol(?:\s*Brasil|\s*BR)?(?:\s*[-·:]?\s*YouTube)?$/i, ...WATCH_DIRECTORY['soccer/rus.1'][0]},
   { pattern: /^(?:Youtube\s+NBB|NBB\s*(?:CAIXA)?\s*[·-]?\s*YouTube)$/i, ...nbbYoutube, note: 'Canal indicado pela fonte desta partida no Brasil. Confira o jogo no canal oficial do NBB.' },

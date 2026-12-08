@@ -27,6 +27,7 @@ export const womenLeagueIds = new Set([
   "uefa.wchampions",
   "wnba",
   "superliga-women",
+  "club-world-women",
   "wta",
   "grand-smash-women",
   "champions-women",

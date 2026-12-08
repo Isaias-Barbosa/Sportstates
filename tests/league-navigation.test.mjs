@@ -175,6 +175,7 @@ const WOMEN_IDS = [
   "conmebol.libertadores_feminina",
   "uefa.wchampions",
   "wnba",
+  "club-world-women",
 ];
 test("client women league IDs stay in sync with the server catalog", () => {
   assert.deepEqual([...womenLeagueIds].sort(), [...WOMEN_LEAGUES].sort());

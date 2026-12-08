@@ -3,6 +3,7 @@ import { BRAZIL_STATE_LEAGUES } from "./catalog.mjs";
 export const KNOCKOUT_LEAGUES = new Set([
   "rus.cup",
   "fifa.world",
+  "fifa.intercontinental",
   "uefa.nations",
   "concacaf.nations.league",
   "jpn.league_cup",

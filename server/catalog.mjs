@@ -97,6 +97,7 @@ export const SPORTS = [
       ["ecu.1", "LigaPro Ecuador"],
       ["ecu.copa_2026", "Copa Ecuador 2026"],
       ["ecu.supercopa_2026", "Supercopa Ecuador 2026"],
+      ["fifa.intercontinental", "Mundial de Clubes FIFA"],
       ["conmebol.libertadores", "Copa Libertadores"],
       ["conmebol.sudamericana", "Copa Sul-Americana"],
       ["eng.1", "Premier League"],
@@ -184,6 +185,7 @@ export const SPORTS = [
     leagues: [
       ["superliga-men", "Superliga Masculina"],
       ["superliga-women", "Superliga Feminina"],
+      ["club-world-women", "Mundial de Clubes Feminino"],
     ],
   },
   { id: "judo", name: "Judô", icon: "🥋", leagues: [] },
@@ -215,6 +217,7 @@ export const WOMEN_LEAGUES = new Set([
   ...WOMEN_SOCCER_LEAGUES,
   "wnba",
   "superliga-women",
+  "club-world-women",
   "wta",
   ...TABLE_COMPETITIONS_WOMEN.map(([id]) => id),
 ]);
@@ -343,6 +346,7 @@ export const SOCCER_INTERNATIONAL_GROUPS = [
     id: "international",
     name: "Ligas Internacionais",
     competitions: [
+      "fifa.intercontinental",
       "uefa.champions",
       "uefa.europa",
       "uefa.europa.conf",
