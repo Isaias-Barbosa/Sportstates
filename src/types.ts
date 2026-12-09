@@ -318,6 +318,8 @@ export type CompetitionCatalog = {
       tournamentStarted?: boolean;
       provider?: "fef";
       tournamentSource?: string;
+      parentId?: string;
+      divisionLevel?: number;
       statistics?: LeagueStatisticsConfig;
     }[];
   }[];

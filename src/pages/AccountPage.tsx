@@ -59,7 +59,7 @@ export default function AccountPage() {
   const destination =
     next?.startsWith("/") && !next.startsWith("//") && !next.includes("\\")
       ? next
-      : "/resumo-diario";
+      : "/favoritos";
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
@@ -182,7 +182,7 @@ export default function AccountPage() {
             </div>
             <div className="account-actions">
               <Link className="admin-primary" to={destination}>
-                Abrir Resumo Diário
+                Ver meus favoritos
               </Link>
               <Link className="broadcast-chip" to="/favoritos">
                 Meus favoritos
@@ -259,8 +259,8 @@ export default function AccountPage() {
                   Sua paixão <em>acompanha.</em>
                 </h2>
                 <p>
-                  Seus times, os lances que importam e um resumo para começar o
-                  dia por dentro de tudo.
+                  Seus times, os lances que importam e as notícias do que você
+                  acompanha.
                 </p>
               </div>
               <ul className="auth-benefits">
@@ -281,7 +281,7 @@ export default function AccountPage() {
                 <li>
                   <Newspaper size={19} aria-hidden="true" />
                   <span>
-                    <strong>Comece bem o dia</strong>Um Resumo Diário com o que
+                    <strong>Fique por dentro</strong>As notícias dos esportes que
                     você acompanha.
                   </span>
                 </li>
@@ -336,7 +336,7 @@ export default function AccountPage() {
                       ? "Informe seu e-mail. Vamos enviar um código para você recuperar o acesso."
                       : mode === "reset"
                         ? "Digite o código recebido por e-mail e escolha uma nova senha."
-                        : "Entre para encontrar seus favoritos e seu Resumo Diário."}
+                        : "Entre para encontrar seus favoritos e acompanhar seus times."}
                 </p>
               </div>
               <div aria-live="polite" aria-atomic="true">

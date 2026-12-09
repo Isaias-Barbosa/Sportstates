@@ -156,7 +156,7 @@ export default function PreferencesForm() {
       <section className="account-card">
         <span className="profile-eyebrow">SUA AGENDA</span>
         <h2>Esportes e ligas</h2>
-        <p>Personalize sua home e o Resumo Diário.</p>
+        <p>Personalize sua home e sua agenda.</p>
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -196,8 +196,8 @@ export default function PreferencesForm() {
               </button>
             </div>
             <p>
-              Sem seleção, todas aparecem. Suas escolhas organizam o menu, a
-              home e o Resumo Diário. Os jogos dos seus times favoritos
+              Sem seleção, todas aparecem. Suas escolhas organizam o menu e a
+              home. Os jogos dos seus times favoritos
               continuam em destaque.
             </p>
             {catalogError && (

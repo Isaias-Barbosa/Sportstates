@@ -339,9 +339,30 @@ WATCH_DIRECTORY['soccer/rus.cup'] = [
   {...guide('uol-russian-cup', 'UOL Esporte · programação', 'https://www.uol.com.br/esporte/', 'A federação russa anunciou acordo da Copa da Rússia para a América do Sul. Confira temporada, disponibilidade no Brasil e anúncio deste confronto.'), sourceUrl: 'https://www.rfs.ru/cup/news/224872'},
 ];
 
+// Divisions inherit the parent league's broadcast guide until a specific guide
+// is reviewed. The map is filled from saved league metadata.
+const DIVISION_PARENT = new Map();
+export function registerDivisionParents(rows = []) {
+  for (const row of rows) {
+    if (!row?.sport || !row?.id || !row?.parent_id) continue;
+    DIVISION_PARENT.set(`${row.sport}/${row.id}`, `${row.sport}/${row.parent_id}`);
+  }
+}
+
 export function competitionWatchLinks(match) {
  if(match.sport==='soccer'&&Object.hasOwn(UEFA_GUIDES,match.league)&&!isUefa2026(match))return [UEFA_GUIDES[match.league]];
- const links = [...(WATCH_DIRECTORY[match.sport+'/'+match.league] || [])];
+ const key = match.sport + "/" + match.league;
+ let links = [...(WATCH_DIRECTORY[key] || [])];
+ if (!links.length) {
+  const parent = DIVISION_PARENT.get(key);
+  if (parent) {
+   const inherited = WATCH_DIRECTORY[parent] || [];
+   links = inherited.map((link) => ({
+    ...link,
+    note: `${link.note || "Guia da competição-mãe."} Guia herdado da liga-mãe; confira se esta divisão aparece na mesma programação.`,
+   }));
+  }
+ }
  if (match.sport === "soccer" && AMERICAS_FOOTBALL_COMPETITIONS.has(match.league) && match.home?.name && match.away?.name) {
   const date = Number.isFinite(Date.parse(match.date))
    ? new Intl.DateTimeFormat("pt-BR", {

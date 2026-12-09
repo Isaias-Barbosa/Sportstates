@@ -2,7 +2,7 @@ import { Link } from "react-router-dom";
 import { useState } from "react";
 import { useAccount } from "../account/AccountProvider";
 import { HOME_TEAM_LIMIT, selectHomeTeams } from "../account/personalization";
-import { useDailySummary, SummaryMatch } from "./DailySummaryPage";
+import { useDailySummary, SummaryMatch } from "../account/dailySummary";
 import { keyOf, sports } from "../catalog";
 export default function FavoritesPage() {
   const { user, loading, teams, preferences, mutate, saving } = useAccount();
@@ -26,7 +26,7 @@ export default function FavoritesPage() {
       );
     }
   }
-  const summary = useDailySummary();
+  const summary = useDailySummary({ scope: "favorites" });
   const matches = [
     ...new Map(
       [

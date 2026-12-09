@@ -32,7 +32,6 @@ import "./pages-viva.css";
 import "./account/account.css";
 import Dashboard from "./pages/Dashboard";
 const AccountPage = lazy(() => import("./pages/AccountPage"));
-const DailySummaryPage = lazy(() => import("./pages/DailySummaryPage"));
 const FavoritesPage = lazy(() => import("./pages/FavoritesPage"));
 const MatchPage = lazy(() => import("./pages/MatchPage"));
 const About = lazy(() => import("./pages/About"));
@@ -209,10 +208,6 @@ function PublicSite({ theme, setTheme }: {
                 <Medal size={18} />
                 Outros esportes
               </NavLink>
-              <NavLink to="/resumo-diario">
-                <Newspaper size={18} />
-                Resumo Diário
-              </NavLink>
               <NavLink to="/favoritos">
                 <UserRound size={18} />
                 Meus favoritos
@@ -264,7 +259,6 @@ function PublicSite({ theme, setTheme }: {
                   <NavLink to="/classificacoes">Classificações</NavLink>
                   <NavLink to="/times">Times</NavLink>
                   <NavLink to="/noticias">Notícias</NavLink>
-                  <NavLink to="/resumo-diario">Resumo Diário</NavLink>
                 </nav>
               </div>
               <div className="top-right">
@@ -317,7 +311,6 @@ function PublicSite({ theme, setTheme }: {
                   <Route path="/" element={<Dashboard leagueOrder={appearance?.home} />} />
                   <Route path="/favoritos" element={<FavoritesPage />} />
                   <Route path="/conta" element={<AccountPage />} />
-                  <Route path="/resumo-diario" element={<DailySummaryPage />} />
                   <Route path="/atletas" element={<TennisAthletesPage />} />
                   <Route path="/classificacoes" element={<StandingsPage leagueOrder={appearance?.standings} />} />
                   <Route
