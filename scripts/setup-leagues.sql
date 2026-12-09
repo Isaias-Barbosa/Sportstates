@@ -26,3 +26,20 @@ ALTER TABLE public.sport_leagues ADD COLUMN IF NOT EXISTS discovery JSONB NOT NU
 
 CREATE INDEX IF NOT EXISTS sport_leagues_parent_idx
   ON public.sport_leagues (sport, parent_id);
+
+-- Identidade canônica dos times (provedor + ID no provedor). O ID segue sendo
+-- a chave primária, mas a deduplicação de divisões usa esta chave.
+ALTER TABLE public.sport_teams ADD COLUMN IF NOT EXISTS provider TEXT NOT NULL DEFAULT '';
+ALTER TABLE public.sport_teams ADD COLUMN IF NOT EXISTS provider_team_id TEXT NOT NULL DEFAULT '';
+
+UPDATE public.sport_teams
+SET provider = 'espn', provider_team_id = id
+WHERE provider = '' AND sport = 'soccer' AND id ~ '^[0-9]{1,12}$';
+
+UPDATE public.sport_teams
+SET provider_team_id = id
+WHERE provider <> '' AND provider_team_id = '';
+
+CREATE UNIQUE INDEX IF NOT EXISTS sport_teams_identity_idx
+  ON public.sport_teams (sport, league, provider, provider_team_id)
+  WHERE provider <> '' AND provider_team_id <> '';

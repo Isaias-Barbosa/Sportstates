@@ -201,6 +201,41 @@ test("channel numbers require explicit Brazilian geography and exact known names
   assert.equal(watch.scope, "match");
 });
 
+test("division broadcasts override the parent guide and fall back when absent", async () => {
+  const { competitionWatchLinks, registerDivisionParents } = await import("../server/watch.mjs");
+  const parentKey = "soccer/ksa.1";
+  assert.ok(WATCH_DIRECTORY[parentKey]?.length, "parent guide fixture");
+  try {
+    registerDivisionParents([{ sport: "soccer", id: "ksa.2", parent_id: "ksa.1" }]);
+    const inherited = competitionWatchLinks({ sport: "soccer", league: "ksa.2" });
+    assert.ok(inherited.length);
+    assert.ok(
+      inherited.every((link) => /herdado da liga-mãe/.test(link.note || "")),
+      "inherited links carry the explicit fallback note",
+    );
+
+    registerDivisionParents([{
+      sport: "soccer",
+      id: "ksa.2",
+      parent_id: "ksa.1",
+      discovery: {
+        broadcasts: [{
+          id: "own-guide",
+          name: "Guia próprio",
+          url: "https://www.youtube.com/@exemplo",
+          note: "Confirmado.",
+        }],
+      },
+    }]);
+    const own = competitionWatchLinks({ sport: "soccer", league: "ksa.2" });
+    assert.equal(own.length, 1);
+    assert.equal(own[0].id, "own-guide");
+    assert.equal(own[0].note, "Confirmado.");
+  } finally {
+    registerDivisionParents([]);
+  }
+});
+
 test("national TV listings match the saved ESPN fixture and expire on a changed kickoff", async () => {
   const { NATIONAL_BROADCASTS } = await import("../server/national-broadcasts.mjs");
   const { nationalMonthlyGames } = await import("../server/national-football.mjs");

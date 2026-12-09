@@ -18,6 +18,7 @@ type League = {
   discovery?: Record<string, any>;
   sources?: { games: string[]; standings: string[] };
   externalStandings?: boolean;
+  source?: string;
 };
 type Form = {
   sport: string;
@@ -46,7 +47,27 @@ type Probe = {
   teamSample?: string[];
   available?: boolean;
   warnings?: string[];
+  sources?: Array<Record<string, any>>;
 };
+type BroadcastLink = {
+  id: string;
+  name: string;
+  url: string;
+  badge?: string;
+  access?: string;
+  kind?: string;
+  note?: string;
+  sourceUrl?: string;
+};
+type RouteProvider = "af" | "fd";
+const routeProviders: Array<{ id: RouteProvider; name: string; hint: string }> = [
+  { id: "af", name: "API-Football", hint: "Código numérico da liga" },
+  { id: "fd", name: "football-data.org", hint: "Código da competição (ex.: BSA)" },
+];
+const emptyRouteFlags = () => ({
+  af: { games: true, standings: true },
+  fd: { games: false, standings: false },
+});
 const blank: Form = { sport: "soccer", id: "", name: "", logo_url: "" };
 const sports = [
   { id: "soccer", name: "Futebol" },
@@ -58,6 +79,14 @@ const sports = [
   { id: "tennis", name: "Tênis" },
   { id: "table-tennis", name: "Tênis de mesa" },
 ];
+const formatWhen = (value?: string) => {
+  const ms = Date.parse(value || "");
+  return Number.isFinite(ms)
+    ? new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short" }).format(ms)
+    : "";
+};
+const observation = (source: Record<string, any>) =>
+  `${source.endpoint || source.provider}: ${source.ok ? `${source.ms ?? "?"}ms` : `falha${source.status ? ` ${source.status}` : ""}`}`;
 
 export default function AdminLeagues({ secret }: { secret: string }) {
   const [leagues, setLeagues] = useState<League[]>([]);
@@ -78,6 +107,12 @@ export default function AdminLeagues({ secret }: { secret: string }) {
   const [busy, setBusy] = useState(false);
   const [searching, setSearching] = useState(false);
   const [probing, setProbing] = useState(false);
+  const [parentFilter, setParentFilter] = useState("all");
+  const [refreshing, setRefreshing] = useState("");
+  const [broadcastLeague, setBroadcastLeague] = useState<League | null>(null);
+  const [broadcastLinks, setBroadcastLinks] = useState<BroadcastLink[]>([]);
+  const [routeCodes, setRouteCodes] = useState<Record<RouteProvider, string>>({ af: "", fd: "" });
+  const [routeFlags, setRouteFlags] = useState(emptyRouteFlags);
 
   async function load() {
     setBusy(true);
@@ -101,7 +136,19 @@ export default function AdminLeagues({ secret }: { secret: string }) {
 
   const filtered = useMemo(() => {
     const q = search.toLocaleLowerCase("pt-BR").trim();
-    const base = !q ? leagues : leagues.filter((league) =>
+    const inParent = (league: League) => {
+      if (parentFilter === "all") return true;
+      const [sport, parent] = parentFilter.split(":");
+      if (league.sport !== sport) return false;
+      let cursor: string | null | undefined = league.id;
+      for (let depth = 0; cursor && depth < 12; depth += 1) {
+        if (cursor === parent) return true;
+        cursor = leagues.find((item) => item.sport === league.sport && item.id === cursor)?.parent_id;
+      }
+      return false;
+    };
+    const scoped = leagues.filter(inParent);
+    const base = !q ? scoped : scoped.filter((league) =>
       [league.id, league.name, league.sport, league.parent_name || ""].some((v) =>
         String(v).toLocaleLowerCase("pt-BR").includes(q)));
     const byKey = new Map(base.map((l) => [`${l.sport}:${l.id}`, l]));
@@ -122,7 +169,11 @@ export default function AdminLeagues({ secret }: { secret: string }) {
       .forEach((league) => push(league, 0));
     base.forEach((league) => push(league, 0));
     return ordered as (League & { _depth?: number })[];
-  }, [leagues, search]);
+  }, [leagues, search, parentFilter]);
+  const parents = useMemo(
+    () => leagues.filter((league) => leagues.some((child) => child.sport === league.sport && child.parent_id === league.id)),
+    [leagues],
+  );
 
   async function upload(file?: File) {
     if (!file || !form) return;
@@ -197,6 +248,8 @@ export default function AdminLeagues({ secret }: { secret: string }) {
     setSelected(null);
     setProbe(null);
     setDivisionMessage("");
+    setRouteCodes({ af: "", fd: "" });
+    setRouteFlags(emptyRouteFlags());
   }
 
   async function searchDivision() {
@@ -281,6 +334,17 @@ export default function AdminLeagues({ secret }: { secret: string }) {
           candidate: selected,
           probe,
           importTeams: true,
+          routesSeason: Number(divisionSeason) || new Date().getFullYear(),
+          routes: routeProviders.flatMap(({ id }) => {
+            const code = routeCodes[id].trim();
+            if (!code) return [];
+            return [{
+              id,
+              code: id === "fd" ? code.toUpperCase() : code,
+              games: routeFlags[id].games,
+              standings: routeFlags[id].standings,
+            }];
+          }),
         }),
       });
       const result = await response.json();
@@ -301,12 +365,106 @@ export default function AdminLeagues({ secret }: { secret: string }) {
     }
   }
 
+  async function refreshTeams(league: League) {
+    setRefreshing(`${league.sport}:${league.id}`);
+    setMessage("");
+    try {
+      const response = await adminFetch("/api/admin/league-divisions/refresh", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${secret}` },
+        body: JSON.stringify({ sport: league.sport, id: league.id }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Falha ao reimportar times.");
+      const refresh = result.refresh || {};
+      setMessage([
+        `${league.name}: ${result.message || "Divisão atualizada."}`,
+        refresh.teams != null ? `Times na fonte: ${refresh.teams}.` : "",
+        refresh.added?.length ? `Novos: ${refresh.added.map((team: any) => team.name).join(", ")}.` : "",
+        refresh.removed?.length ? `Saíram: ${refresh.removed.map((team: any) => team.name).join(", ")}.` : "",
+        refresh.seasonChanged ? `Nova temporada detectada: ${refresh.season}.` : "",
+        refresh.warnings?.length ? refresh.warnings.join(" ") : "",
+      ].filter(Boolean).join(" "));
+      notifyCacheCleared();
+      await load();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Falha ao reimportar times.");
+    } finally {
+      setRefreshing("");
+    }
+  }
+
+  function openBroadcasts(league: League) {
+    setBroadcastLeague(league);
+    setBroadcastLinks(
+      Array.isArray(league.discovery?.broadcasts)
+        ? league.discovery.broadcasts.map((link: BroadcastLink, index: number) => ({
+            ...link,
+            id: link.id || `division-${index + 1}`,
+            name: link.name || "",
+            url: link.url || "",
+          }))
+        : [],
+    );
+    setMessage("");
+  }
+  function updateBroadcast(index: number, patch: Partial<BroadcastLink>) {
+    setBroadcastLinks((previous) =>
+      previous.map((link, position) => (position === index ? { ...link, ...patch } : link)),
+    );
+  }
+  async function saveBroadcasts() {
+    if (!broadcastLeague) return;
+    setSaving(true);
+    setMessage("");
+    try {
+      const discovery = {
+        ...(broadcastLeague.discovery || {}),
+        broadcasts: broadcastLinks.filter((link) => link.name.trim() && link.url.trim()),
+      };
+      const response = await adminFetch("/api/admin/leagues", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${secret}` },
+        body: JSON.stringify({
+          sport: broadcastLeague.sport,
+          id: broadcastLeague.id,
+          name: broadcastLeague.name,
+          logo_url: broadcastLeague.logo_url || "",
+          parent_id: broadcastLeague.parent_id || null,
+          division_level: broadcastLeague.division_level ?? null,
+          discovery,
+        }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Erro ao salvar transmissões.");
+      setBroadcastLeague(null);
+      setMessage("Transmissões específicas salvas. A liga-mãe continua como alternativa quando não houver guia próprio.");
+      notifyCacheCleared();
+      await load();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Erro ao salvar transmissões.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
   return (
     <section className="admin-leagues">
       <div className="studio-catalog-toolbar">
         <label>
           Pesquisar liga{" "}
           <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Nome, código ou esporte" />
+        </label>
+        <label>
+          Liga-mãe{" "}
+          <select value={parentFilter} onChange={(event) => setParentFilter(event.target.value)}>
+            <option value="all">Todas</option>
+            {parents.map((parent) => (
+              <option key={`${parent.sport}:${parent.id}`} value={`${parent.sport}:${parent.id}`}>
+                {parent.name} ({parent.id})
+              </option>
+            ))}
+          </select>
         </label>
         <div className="admin-team-actions">
           <button className="admin-primary" onClick={() => { setEditing(false); setForm({ ...blank }); setMessage(""); }}>Nova liga</button>
@@ -325,6 +483,7 @@ export default function AdminLeagues({ secret }: { secret: string }) {
               <th>Nome da liga</th>
               <th>Esporte</th>
               <th>Fontes de dados</th>
+              <th>Atualização</th>
               <th>Opções</th>
             </tr>
           </thead>
@@ -346,14 +505,41 @@ export default function AdminLeagues({ secret }: { secret: string }) {
                 <td>
                   <small>Jogos · {league.sources?.games.join(" → ") || "Sem integração"}</small><br />
                   <small>Classificação · {league.sources?.standings.join(" → ") || "Sem integração"}</small>
+                  {league.discovery?.routing?.entries?.length ? (
+                    <><br /><small className="muted">Prioridade: {league.discovery.routing.entries.map((entry: any) => `${entry.id}${entry.games ? " jogos" : ""}${entry.standings ? " classificação" : ""}`).join(" · ")}</small></>
+                  ) : null}
+                </td>
+                <td>
+                  {(() => {
+                    const last = league.discovery?.lastRefresh;
+                    const confirmedAt = last?.at || league.discovery?.confirmedAt;
+                    const sources = last?.sources || league.discovery?.sources || [];
+                    return (
+                      <>
+                        <small>{confirmedAt ? `Última confirmação: ${formatWhen(confirmedAt)}` : "Ainda não confirmada"}</small>
+                        {last?.status ? <><br /><small className="muted">Status: {last.status}{last.seasonChanged ? " · nova temporada" : ""}{last.firstConfirmation ? " · primeira confirmação" : ""}</small></> : null}
+                        {sources.length ? <><br /><small className="muted">{sources.slice(0, 4).map(observation).join(" · ")}</small></> : null}
+                        {last?.moved?.length ? <><br /><small className="muted">Movimentações: {last.moved.map((move: any) => `${move.name} (${move.direction === "promoted" ? "subiu" : "desceu"})`).join(", ")}</small></> : null}
+                        {league.discovery?.broadcasts?.length ? <><br /><small className="muted">Transmissões próprias: {league.discovery.broadcasts.length}</small></> : null}
+                      </>
+                    );
+                  })()}
                 </td>
                 <td>
                   <div className="admin-team-actions">
                     {league.sport === "soccer" && !league.id.includes("-women") && (
                       <button className="quiet-button" onClick={() => openDivision(league)}>Criar divisão</button>
                     )}
-                    {league.native && league.sport === "soccer" && (
+                    {league.sport === "soccer" && (
                       <button className="quiet-button" onClick={() => setSourceLeague(league)}>Fontes</button>
+                    )}
+                    {league.parent_id && (
+                      <button className="quiet-button" disabled={refreshing === `${league.sport}:${league.id}`} onClick={() => void refreshTeams(league)}>
+                        {refreshing === `${league.sport}:${league.id}` ? "Reimportando…" : "Reimportar times"}
+                      </button>
+                    )}
+                    {league.sport === "soccer" && (!league.native || league.parent_id) && (
+                      <button className="quiet-button" onClick={() => openBroadcasts(league)}>Transmissões</button>
                     )}
                     <button className="quiet-button" onClick={() => { setEditing(true); setMessage(""); setForm({ sport: league.sport, id: league.id, name: league.name, logo_url: league.logo_url || "" }); }}>Editar</button>
                     <button className="admin-team-delete" disabled={league.native || saving} title={league.native ? "Liga nativa: edite a personalização" : undefined} onClick={() => void remove(league)}>Excluir</button>
@@ -442,8 +628,44 @@ export default function AdminLeagues({ secret }: { secret: string }) {
                 </ul>
                 {probe.teamSample?.length ? <p className="muted">Times (amostra): {probe.teamSample.join(", ")}.</p> : null}
                 {probe.warnings?.length ? <p className="muted">{probe.warnings.join(" ")}</p> : null}
+                {probe.sources?.length ? (
+                  <p className="muted">
+                    Fontes: {probe.sources.map(observation).join(" · ")}
+                  </p>
+                ) : null}
               </fieldset>
             )}
+
+            <fieldset className="studio-form-group">
+              <legend>Prioridade de fontes (opcional)</legend>
+              <p className="muted">A ESPN continua sendo a fonte canônica de código e cadastro. Se houver credencial configurada, você pode priorizar jogos/classificação já na criação.</p>
+              {routeProviders.map((provider) => (
+                <div key={provider.id} style={{ display: "grid", gridTemplateColumns: "150px 1fr auto auto", gap: 8, alignItems: "center" }}>
+                  <strong>{provider.name}</strong>
+                  <input
+                    value={routeCodes[provider.id]}
+                    onChange={(event) => setRouteCodes((previous) => ({ ...previous, [provider.id]: event.target.value }))}
+                    placeholder={provider.hint}
+                    maxLength={16}
+                  />
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={routeFlags[provider.id].games}
+                      onChange={(event) => setRouteFlags((previous) => ({ ...previous, [provider.id]: { ...previous[provider.id], games: event.target.checked } }))}
+                    />{" "}Jogos
+                  </label>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={routeFlags[provider.id].standings}
+                      onChange={(event) => setRouteFlags((previous) => ({ ...previous, [provider.id]: { ...previous[provider.id], standings: event.target.checked } }))}
+                    />{" "}Classificação
+                  </label>
+                </div>
+              ))}
+              <small className="muted">API-Football usa o código numérico da liga; football-data.org usa o código da competição. Sem código, a divisão usa a ESPN.</small>
+            </fieldset>
 
             {divisionMessage && <Notice>{divisionMessage}</Notice>}
             <p className="muted">Ao criar, o Sportstates salva a divisão, tenta importar os times pelo ESPN e passa a consultar jogos/classificação pelo código da liga. Se alguma fonte estiver indisponível, o cadastro é mantido e pode ser ajustado depois.</p>
@@ -454,6 +676,72 @@ export default function AdminLeagues({ secret }: { secret: string }) {
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {broadcastLeague && (
+        <div className="admin-modal-backdrop" onClick={(event) => { if (event.target === event.currentTarget && !saving) setBroadcastLeague(null); }}>
+          <div className="admin-modal" role="dialog" aria-modal="true" aria-labelledby="broadcast-title">
+            <div className="modal-head">
+              <h2 id="broadcast-title">Transmissões · {broadcastLeague.name}</h2>
+              <button type="button" className="icon-button" onClick={() => setBroadcastLeague(null)} aria-label="Fechar" disabled={saving}>×</button>
+            </div>
+            <p className="muted">
+              Cadastre apenas links oficiais revisados. Sem guia próprio, a divisão continua herdando o guia da liga-mãe
+              {broadcastLeague.parent_name ? ` (${broadcastLeague.parent_name})` : ""} como alternativa.
+            </p>
+            {broadcastLinks.map((link, index) => (
+              <fieldset className="studio-form-group" key={`${link.id}:${index}`}>
+                <legend>Transmissão {index + 1}</legend>
+                <label>Nome exibido
+                  <input value={link.name} maxLength={120} onChange={(event) => updateBroadcast(index, { name: event.target.value })} placeholder="Ex.: Disney+ Premium" />
+                </label>
+                <label>Link oficial (HTTPS)
+                  <input value={link.url} maxLength={1000} onChange={(event) => updateBroadcast(index, { url: event.target.value })} placeholder="https://…" />
+                </label>
+                <label>Fonte da confirmação (HTTPS)
+                  <input value={link.sourceUrl || ""} maxLength={1000} onChange={(event) => updateBroadcast(index, { sourceUrl: event.target.value })} placeholder="https://…" />
+                </label>
+                <label>Observação
+                  <textarea value={link.note || ""} maxLength={500} rows={2} onChange={(event) => updateBroadcast(index, { note: event.target.value })} />
+                </label>
+                <label>Acesso
+                  <select value={link.access || "check"} onChange={(event) => updateBroadcast(index, { access: event.target.value })}>
+                    <option value="check">Conferir</option>
+                    <option value="subscription">Assinatura</option>
+                    <option value="free">Grátis</option>
+                  </select>
+                </label>
+                <button type="button" className="admin-team-delete" onClick={() => setBroadcastLinks((previous) => previous.filter((_, position) => position !== index))}>Remover</button>
+              </fieldset>
+            ))}
+            <div className="admin-team-actions">
+              <button
+                type="button"
+                className="quiet-button"
+                onClick={() => setBroadcastLinks((previous) => [
+                  ...previous,
+                  {
+                    id: globalThis.crypto?.randomUUID?.() || `division-${Date.now()}`,
+                    name: "",
+                    url: "",
+                    access: "check",
+                    kind: "platform",
+                    note: "",
+                  },
+                ])}
+              >
+                Adicionar transmissão
+              </button>
+            </div>
+            {message && <Notice error>{message}</Notice>}
+            <div className="modal-actions">
+              <button type="button" disabled={saving} onClick={() => setBroadcastLeague(null)}>Cancelar</button>
+              <button type="button" className="admin-primary" disabled={saving} onClick={() => void saveBroadcasts()}>
+                {saving ? "Salvando…" : "Salvar transmissões"}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -489,6 +777,16 @@ export default function AdminLeagues({ secret }: { secret: string }) {
                 <small>PNG, JPG ou WebP, até 256 KB.</small>
               </label>
               {form.upload && <small>Imagem selecionada para upload.</small>}
+              {(form.upload || form.logo_url.startsWith("https://")) && (
+                <div>
+                  <small className="muted">Prévia da logo</small><br />
+                  <img
+                    className="admin-league-logo"
+                    src={form.upload ? `data:${form.upload.mime};base64,${form.upload.base64}` : form.logo_url}
+                    alt="Prévia da logo da liga"
+                  />
+                </div>
+              )}
             </fieldset>
             <p>O cadastro define a apresentação da liga. Use Fontes para configurar jogos e classificação das ligas compatíveis.</p>
             {message && <Notice error>{message}</Notice>}

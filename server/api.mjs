@@ -109,9 +109,14 @@ import {
   buildDivisionDiscovery,
   countryForLeague,
   discoverLeagueCandidates,
+  fetchEspnLeagueTeams,
   probeEspnLeague,
   validateDivisionName,
 } from "./league-discovery.mjs";
+import {
+  refreshDivision,
+  refreshSavedDivisions,
+} from "./division-jobs.mjs";
 import { listOtherSports, saveOtherSport, removeOtherSport } from "./other-sports.mjs";
 import {
   fetchTeamCatalog,
@@ -704,7 +709,7 @@ export async function scoreboard(date, sport = "all") {
 // ─── Route handler ────────────────────────────────────────────────────────────
 export async function route(url) {
   const q = url.searchParams;
-  if (["/api/standings", "/api/league-games", "/api/team-search", "/api/teams", "/api/team"].includes(url.pathname)) {
+  if (["/api/standings", "/api/league-games", "/api/team-search", "/api/teams", "/api/team", "/api/match", "/api/news", "/api/me/summary"].includes(url.pathname)) {
     await primeCustomLeagues().catch(() => {});
   }
   if (url.pathname === "/api/appearance")
@@ -2025,6 +2030,7 @@ export async function handler(req, res) {
       if (!["GET", "POST"].includes(req.method)) return reply(405, { error: "Use GET ou POST." });
       if (!config) return reply(503, { error: "Web Push indisponível." });
       try {
+        await primeCustomLeagues().catch(() => {});
         return reply(200, await runPushMonitor((key) => {
           const [sport, league, id] = key.split("/");
           const url = new URL("http://localhost/api/match");
@@ -2830,7 +2836,18 @@ export async function handler(req, res) {
 
       // Re-probe server-side to avoid trusting only client-provided counts.
       const verifiedProbe = await probeEspnLeague({ sport, slug, season }).catch(() => probe || {});
+      const teamList = [];
+      const warnings = [];
+      if (body.importTeams !== false) {
+        try {
+          teamList.push(...(await fetchEspnLeagueTeams({ sport, slug, season })));
+        } catch (error) {
+          warnings.push(`Times não importados automaticamente: ${String(error?.message || "falha na consulta").slice(0, 120)}`);
+        }
+      }
       const discovery = buildDivisionDiscovery({ candidate: { ...candidate, id: slug, provider: "espn", sport }, probe: verifiedProbe, season });
+      discovery.teamIds = teamList.slice(0, 120).map((team) => team.id);
+      discovery.teamSnapshot = teamList.slice(0, 120).map((team) => ({ id: team.id, name: team.name }));
       const logoUrl = typeof (candidate.logo || body.logo_url) === "string" ? String(candidate.logo || body.logo_url) : "";
       let safeLogo = "";
       try { const u = new URL(logoUrl); if (u.protocol === "https:" && !u.username && !u.password) safeLogo = u.href; } catch {}
@@ -2844,36 +2861,53 @@ export async function handler(req, res) {
         discovery,
       });
 
-      const imported = { teams: 0, fixtures: 0, broadcasts: "guide" };
-      const warnings = [];
-      if (body.importTeams !== false) {
+      const imported = { teams: 0, fixtures: 0, broadcasts: "guide", routes: 0 };
+      for (const team of teamList.slice(0, 80)) {
         try {
-          const raw = await json(`${ESPN}/${encodeURIComponent(sport)}/${encodeURIComponent(slug)}/teams?limit=1000&lang=pt&region=br`);
-          const teams = (raw?.sports?.[0]?.leagues?.[0]?.teams || [])
-            .map((entry) => entry?.team || entry)
-            .filter((team) => team?.id && team?.displayName);
-          for (const team of teams.slice(0, 80)) {
-            const logo = team?.logos?.find((l) => l.rel?.includes("default"))?.href || team?.logos?.[0]?.href || "";
-            const teamLogo = /^https:\/\//.test(String(logo)) ? String(logo) : "";
-            const id = String(team.id);
-            const existing = await getTeam(id).catch(() => null);
-            if (existing && String(existing.league || "") && String(existing.league) !== slug) continue;
-            await saveTeam({
-              id,
-              name: String(team.displayName || team.name),
-              sport,
-              league: slug,
-              logo: teamLogo,
-              description: "",
-              city: "",
-              stadium: "",
-              website: "",
-              colors: [],
-              honours: [],
-            }).then(() => { imported.teams += 1; }).catch(() => {});
-          }
+          const existing = await getTeam(team.id).catch(() => null);
+          if (existing && String(existing.league || "") && String(existing.league) !== slug) continue;
+          await saveTeam({
+            id: team.id,
+            name: team.name,
+            sport,
+            league: slug,
+            logo: team.logo || "",
+            provider: "espn",
+            provider_team_id: team.id,
+            description: "",
+            city: "",
+            stadium: "",
+            website: "",
+            colors: [],
+            honours: [],
+          });
+          imported.teams += 1;
+        } catch {
+          // A single conflicting team must not block the division creation.
+        }
+      }
+      if (Array.isArray(body.routes) && body.routes.length) {
+        try {
+          const { key, rule } = validateLeagueRoutes({
+            sport,
+            league: slug,
+            season: Number(body.routesSeason) || season,
+            entries: body.routes,
+          });
+          await saveLeagueRoutes({ key, rule });
+          imported.routes = rule.entries.length;
+          discovery.routing = { season: rule.season, entries: rule.entries };
+          await saveLeague({
+            sport,
+            id: slug,
+            name,
+            logo_url: safeLogo,
+            parent_id: parentId,
+            division_level: Number(body.division_level) || 1,
+            discovery,
+          });
         } catch (error) {
-          warnings.push(`Times não importados automaticamente: ${String(error?.message || "falha na consulta").slice(0, 120)}`);
+          warnings.push(`Fontes adicionais não configuradas: ${String(error?.message || "dados inválidos").slice(0, 140)}`);
         }
       }
       imported.fixtures = Number(verifiedProbe?.fixtures) || 0;
@@ -2893,6 +2927,77 @@ export async function handler(req, res) {
     } catch (error) {
       res.statusCode = 400;
       return res.end(JSON.stringify({ error: String(error?.message || "Não foi possível criar a divisão.").slice(0, 220) }));
+    }
+  }
+  if (requestUrl.pathname === "/api/cron/divisions") {
+    res.setHeader("Cache-Control", "private, no-store");
+    res.setHeader("Vercel-CDN-Cache-Control", "no-store");
+    const reply = (status, body) => {
+      res.statusCode = status;
+      return res.end(JSON.stringify(body));
+    };
+    if (!pushCronAuthorized(req.headers?.authorization))
+      return reply(401, { error: "Acesso restrito ao atualizador de divisões." });
+    if (process.env.VERCEL_ENV === "preview")
+      return reply(503, { error: "Atualização desativada no ambiente de preview." });
+    if (!["GET", "POST"].includes(req.method))
+      return reply(405, { error: "Use GET ou POST." });
+    if (!process.env.DATABASE_URL)
+      return reply(503, { error: "Banco Neon não configurado." });
+    try {
+      const season = Number(requestUrl.searchParams.get("season")) || undefined;
+      // Keep each run inside the serverless budget; the oldest divisions rotate
+      // first, so a larger catalog still gets refreshed over successive days.
+      const requested = Number(requestUrl.searchParams.get("limit"));
+      const limit = Number.isFinite(requested) && requested > 0
+        ? Math.min(Math.floor(requested), 20)
+        : 8;
+      const report = await refreshSavedDivisions({ season, limit });
+      return reply(200, report);
+    } catch (error) {
+      return reply(503, {
+        error: String(error?.message || "Não foi possível atualizar as divisões.").slice(0, 200),
+      });
+    }
+  }
+  if (requestUrl.pathname === "/api/admin/league-divisions/refresh") {
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Vercel-CDN-Cache-Control", "no-store");
+    if (!(await adminAuthorized(req.headers?.authorization))) {
+      res.statusCode = 401;
+      return res.end(JSON.stringify({ error: "Acesso administrativo não autorizado." }));
+    }
+    if (req.method !== "POST") {
+      res.statusCode = 405;
+      res.setHeader("Allow", "POST");
+      return res.end(JSON.stringify({ error: "Método não permitido." }));
+    }
+    try {
+      const body = await requestJson(req, 60000);
+      const sport = String(body.sport || "soccer");
+      const id = String(body.id || "");
+      if (!id) throw new Error("Informe a divisão que deve ser reimportada.");
+      const season = Number(body.season) || undefined;
+      const result = await refreshDivision({ sport, id, season });
+      await recordAdminActivitySafely(
+        "league_division_refreshed",
+        `Divisão atualizada: ${sport}/${id}`,
+      );
+      try { await clearAllCaches(); } catch {}
+      const { previous, current, ...refresh } = result;
+      return res.end(JSON.stringify({
+        ok: refresh.status !== "error",
+        refresh,
+        message:
+          refresh.status === "error"
+            ? "A fonte não respondeu; os dados anteriores foram preservados."
+            : "Divisão atualizada a partir da fonte confiável.",
+      }));
+    } catch (error) {
+      res.statusCode = 400;
+      return res.end(JSON.stringify({
+        error: String(error?.message || "Não foi possível atualizar a divisão.").slice(0, 220),
+      }));
     }
   }
   if (requestUrl.pathname === "/api/admin/leagues") {

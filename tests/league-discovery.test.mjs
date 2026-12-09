@@ -300,4 +300,33 @@ test("ESPN probing tolerates partial upstream failures", async () => {
   assert.equal(probe.standings, 2);
   assert.equal(probe.available, true);
   assert.equal(probe.warnings.length, 1);
+  assert.equal(probe.sources.length, 3);
+  const byEndpoint = Object.fromEntries(probe.sources.map((source) => [source.endpoint, source]));
+  assert.equal(byEndpoint.teams.ok, true);
+  assert.equal(byEndpoint.teams.provider, "espn");
+  assert.ok(Number.isFinite(byEndpoint.teams.ms));
+  assert.equal(byEndpoint.fixtures.ok, false);
+  assert.equal(byEndpoint.fixtures.error, "offline");
+  assert.equal(byEndpoint.standings.ok, true);
+  assert.ok(probe.sources.every((source) => source.provider === "espn" && source.ms >= 0));
+});
+
+test("division discovery records source latency and status for the admin", () => {
+  const discovery = buildDivisionDiscovery({
+    candidate: { provider: "espn", id: "eng.2", name: "Championship" },
+    probe: {
+      available: true,
+      teams: 24,
+      fixtures: 12,
+      standings: 24,
+      teamSample: ["A"],
+      sources: [
+        { provider: "espn", endpoint: "teams", ok: true, ms: 12 },
+        { provider: "espn", endpoint: "fixtures", ok: false, status: 503, ms: 8 },
+      ],
+    },
+    season: 2026,
+  });
+  assert.equal(discovery.sources.length, 2);
+  assert.equal(discovery.sources[1].status, 503);
 });

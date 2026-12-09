@@ -243,6 +243,33 @@ const defaultLoadJson = async (url) => {
   return response.json();
 };
 
+const clock = () =>
+  typeof performance !== "undefined" && typeof performance.now === "function"
+    ? performance.now()
+    : Date.now();
+const elapsed = (started) => Math.max(0, Math.round(clock() - started));
+const httpStatus = (error) => {
+  const match = /HTTP\s+(\d{3})/i.exec(String(error?.message || ""));
+  return match ? Number(match[1]) : null;
+};
+
+/** Loads a single ESPN endpoint while recording latency and status. */
+async function timedEndpoint(endpoint, url, loadJson) {
+  const started = clock();
+  try {
+    const value = await loadJson(url);
+    return { endpoint, ok: true, ms: elapsed(started), value };
+  } catch (error) {
+    return {
+      endpoint,
+      ok: false,
+      ms: elapsed(started),
+      status: httpStatus(error),
+      error: String(error?.message || "Falha na consulta").slice(0, 160),
+    };
+  }
+}
+
 export async function discoverLeagueCandidates({
   query,
   sport = "soccer",
@@ -254,18 +281,28 @@ export async function discoverLeagueCandidates({
   if (term.length < 2) throw new Error("Informe ao menos 2 caracteres para buscar.");
   const sources = [];
   const run = async (provider, url, normalize) => {
+    const started = clock();
     try {
       const raw = await loadJson(url);
       const candidates = normalize(raw).filter(
         (candidate) => !sport || !candidate.sport || candidate.sport === sport,
       );
-      sources.push({ provider, ok: true, count: candidates.length });
+      sources.push({
+        provider,
+        ok: true,
+        count: candidates.length,
+        ms: elapsed(started),
+        endpoint: "search",
+      });
       return candidates;
     } catch (error) {
       sources.push({
         provider,
         ok: false,
         count: 0,
+        ms: elapsed(started),
+        endpoint: "search",
+        status: httpStatus(error),
         error: String(error?.message || "Falha na consulta").slice(0, 160),
       });
       return [];
@@ -312,24 +349,60 @@ export async function probeEspnLeague({
   if (!sport || !/^[a-z0-9][a-z0-9._-]{0,79}$/i.test(String(slug || "")))
     throw new Error("Liga inválida para consulta.");
   const urls = probeUrls({ sport, slug, season });
-  const [teams, fixtures, standings] = await Promise.allSettled([
-    loadJson(urls.teams),
-    loadJson(urls.fixtures),
-    loadJson(urls.standings),
+  const [teams, fixtures, standings] = await Promise.all([
+    timedEndpoint("teams", urls.teams, loadJson),
+    timedEndpoint("fixtures", urls.fixtures, loadJson),
+    timedEndpoint("standings", urls.standings, loadJson),
   ]);
   const probe = normalizeEspnProbe({
-    teams: teams.status === "fulfilled" ? teams.value : null,
-    fixtures: fixtures.status === "fulfilled" ? fixtures.value : null,
-    standings: standings.status === "fulfilled" ? standings.value : null,
+    teams: teams.ok ? teams.value : null,
+    fixtures: fixtures.ok ? fixtures.value : null,
+    standings: standings.ok ? standings.value : null,
   });
-  const warnings = [
-    ["teams", teams],
-    ["fixtures", fixtures],
-    ["standings", standings],
-  ]
-    .filter(([, result]) => result.status === "rejected")
-    .map(([name]) => `Não foi possível consultar ${name} no ESPN.`);
-  return { ...probe, warnings, season, sport, slug };
+  const sources = [teams, fixtures, standings].map(
+    ({ endpoint, ok, ms, status, error }) => ({
+      provider: "espn",
+      endpoint,
+      ok,
+      ms,
+      ...(status ? { status } : {}),
+      ...(error ? { error } : {}),
+    }),
+  );
+  const warnings = [teams, fixtures, standings]
+    .filter((result) => !result.ok)
+    .map(({ endpoint }) => `Não foi possível consultar ${endpoint} no ESPN.`);
+  return { ...probe, warnings, sources, season, sport, slug };
+}
+
+/** Returns the team list from the ESPN teams endpoint with logos. */
+export async function fetchEspnLeagueTeams({
+  sport,
+  slug,
+  season = new Date().getUTCFullYear(),
+  loadJson = defaultLoadJson,
+} = {}) {
+  if (!sport || !/^[a-z0-9][a-z0-9._-]{0,79}$/i.test(String(slug || "")))
+    throw new Error("Liga inválida para importar times.");
+  const raw = await loadJson(probeUrls({ sport, slug, season }).teams);
+  const league = firstLeague(raw);
+  return (Array.isArray(league?.teams) ? league.teams : [])
+    .map((entry) => entry?.team || entry)
+    .filter(Boolean)
+    .map((team) => ({
+      id: String(team.id || "").trim(),
+      name: String(
+        team.displayName || team.name || team.shortDisplayName || "",
+      ).trim(),
+      abbreviation: String(team.abbreviation || "").trim(),
+      logo: httpsImage(
+        team.logos?.find((logo) => /default/i.test(logo?.rel || ""))?.href ||
+          team.logos?.[0]?.href ||
+          team.logo ||
+          "",
+      ),
+    }))
+    .filter((team) => team.id && team.name);
 }
 
 export function buildDivisionDiscovery({ candidate, probe, season } = {}) {
@@ -348,6 +421,7 @@ export function buildDivisionDiscovery({ candidate, probe, season } = {}) {
     standings: Number(probe?.standings) || 0,
     teamSample: Array.isArray(probe?.teamSample) ? probe.teamSample.slice(0, 8) : [],
     available: Boolean(probe?.available),
+    sources: Array.isArray(probe?.sources) ? probe.sources.slice(0, 12) : [],
     confirmedAt: new Date().toISOString(),
   };
 }

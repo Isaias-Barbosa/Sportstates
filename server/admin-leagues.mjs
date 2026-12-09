@@ -1,6 +1,6 @@
 import { neon } from "@neondatabase/serverless";
 import { SPORTS, registerCustomLeagues } from "./catalog.mjs";
-import { registerDivisionParents } from "./watch.mjs";
+import { registerDivisionParents, safeWatchUrl } from "./watch.mjs";
 
 const sqlClient = () => {
   if (!process.env.DATABASE_URL) throw new Error("Banco Neon não configurado.");
@@ -24,9 +24,83 @@ function normalizeDiscovery(value) {
   if (value == null) return {};
   if (typeof value !== "object" || Array.isArray(value))
     throw new Error("Os dados de descoberta da divisão são inválidos.");
-  if (JSON.stringify(value).length > 20000)
+  const discovery = { ...value };
+  if (discovery.broadcasts !== undefined)
+    discovery.broadcasts = normalizeBroadcasts(discovery.broadcasts);
+  if (JSON.stringify(discovery).length > 20000)
     throw new Error("Os dados de descoberta da divisão são muito grandes.");
-  return value;
+  return discovery;
+}
+/**
+ * Division-specific broadcast links. They only become active after an admin
+ * saves a reviewed official destination; the parent guide stays as fallback.
+ */
+function normalizeBroadcast(link, index, seen) {
+  const label = `Transmissão ${index + 1}`;
+  const name = String(link?.name || "").trim().replace(/\s+/g, " ");
+  if (name.length < 2 || name.length > 120)
+    throw new Error(`${label}: informe um nome entre 2 e 120 caracteres.`);
+  const url = String(link?.url || "").trim();
+  if (!safeWatchUrl(url))
+    throw new Error(
+      `${label}: use um link oficial HTTPS já reconhecido pelo guia de transmissões.`,
+    );
+  const id = String(link?.id || `division-${index + 1}`)
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 60) || `division-${index + 1}`;
+  if (seen.has(id)) throw new Error(`${label}: identificador repetido.`);
+  seen.add(id);
+  let sourceUrl = "";
+  if (link?.sourceUrl) {
+    try {
+      const parsed = new URL(String(link.sourceUrl));
+      if (parsed.protocol === "https:" && !parsed.username && !parsed.password)
+        sourceUrl = parsed.href;
+    } catch {}
+    if (!sourceUrl)
+      throw new Error(`${label}: a fonte de confirmação deve usar HTTPS.`);
+  }
+  return {
+    id,
+    name,
+    url,
+    badge: String(link?.badge || name.slice(0, 4)).slice(0, 16),
+    access: ["free", "subscription", "check"].includes(link?.access)
+      ? link.access
+      : "check",
+    kind: String(link?.kind || "platform").slice(0, 40),
+    note: String(link?.note || "").slice(0, 500),
+    ...(sourceUrl ? { sourceUrl } : {}),
+  };
+}
+function normalizeBroadcasts(value) {
+  if (!Array.isArray(value) || value.length > 8)
+    throw new Error("Informe no máximo 8 transmissões específicas da divisão.");
+  const seen = new Set();
+  return value.map((link, index) => normalizeBroadcast(link, index, seen));
+}
+/**
+ * Best-effort discovery sanitizing for background jobs. Valid broadcast links
+ * survive; invalid legacy links are dropped so they never block a refresh.
+ */
+export function sanitizeDiscovery(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const discovery = { ...value };
+  if (discovery.broadcasts !== undefined) {
+    const links = Array.isArray(discovery.broadcasts) ? discovery.broadcasts : [];
+    const seen = new Set();
+    const valid = [];
+    for (const [index, link] of links.slice(0, 8).entries()) {
+      try {
+        valid.push(normalizeBroadcast(link, index, seen));
+      } catch {}
+    }
+    if (valid.length) discovery.broadcasts = valid;
+    else delete discovery.broadcasts;
+  }
+  return discovery;
 }
 const parseDiscovery = (value) => {
   if (value == null) return {};
@@ -146,6 +220,12 @@ export async function leagueConfig(sport, id) {
   return saved
     ? { sport: saved.sport, league: saved.id, name: saved.name, custom: true }
     : null;
+}
+
+/** Saved divisions (custom leagues with a parent) used by the refresh job. */
+export async function savedDivisions() {
+  const overrides = await leagueOverrides();
+  return overrides.filter((item) => item.parent_id);
 }
 
 export async function saveLeague(payload) {
