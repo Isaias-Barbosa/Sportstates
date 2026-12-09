@@ -307,7 +307,11 @@ test("empty sports poll less frequently and a merge cannot resurrect a previous 
 test("the public sport-specific endpoint only calls that sports providers", async () => {
   const { route } = await import("../server/api.mjs"),
     old = globalThis.fetch,
+    databaseUrl = process.env.DATABASE_URL,
     calls = [];
+  // This test counts provider requests, so it must not inherit a configured
+  // database from the build environment (Neon queries also use global fetch).
+  delete process.env.DATABASE_URL;
   globalThis.fetch = async (input) => {
     calls.push(String(input));
     return new Response(JSON.stringify({ events: [] }));
@@ -334,6 +338,8 @@ test("the public sport-specific endpoint only calls that sports providers", asyn
     assert.equal(calls.length, before);
   } finally {
     globalThis.fetch = old;
+    if (databaseUrl === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = databaseUrl;
   }
 });
 
