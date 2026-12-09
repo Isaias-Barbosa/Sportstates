@@ -104,7 +104,14 @@ import {
 import { startedDomesticTournaments } from "./domestic-tournaments.mjs";
 import { ECUADOR_CUPS, fetchEcuadorCupStandings } from "./ecuador-cups.mjs";
 import { listTeams, teamDetails, saveTeam, getTeam, deleteTeam } from "./teams.mjs";
-import { leagueList, leagueOverrides, saveLeague, removeLeague, leagueLogo } from "./admin-leagues.mjs";
+import { leagueList, leagueOverrides, saveLeague, removeLeague, leagueLogo, primeCustomLeagues, leagueConfig } from "./admin-leagues.mjs";
+import {
+  buildDivisionDiscovery,
+  countryForLeague,
+  discoverLeagueCandidates,
+  probeEspnLeague,
+  validateDivisionName,
+} from "./league-discovery.mjs";
 import { listOtherSports, saveOtherSport, removeOtherSport } from "./other-sports.mjs";
 import {
   fetchTeamCatalog,
@@ -398,8 +405,25 @@ export async function scoreboard(date, sport = "all") {
   const dates = [date, next.toISOString().slice(0, 10)];
   const leaguePriorities = selectedSports.some(item => item.id === "soccer")
     ? await studioSetting("league-providers", {}).catch(() => ({})) : {};
-  const jobs = selectedSports.flatMap((s) =>
-    s.leagues.map(async ([league, name]) => {
+  let customBySport = new Map();
+  try {
+    const saved = await leagueOverrides();
+    for (const row of saved) {
+      if (sport !== "all" && row.sport !== sport) continue;
+      const list = customBySport.get(row.sport) || [];
+      list.push(row);
+      customBySport.set(row.sport, list);
+    }
+  } catch {
+    customBySport = new Map();
+  }
+  const jobs = selectedSports.flatMap((s) => {
+    const native = s.leagues.map(([league, name]) => [league, name]);
+    const nativeIds = new Set(native.map(([id]) => id));
+    const extra = (customBySport.get(s.id) || [])
+      .filter((row) => !nativeIds.has(row.id))
+      .map((row) => [row.id, row.name]);
+    return [...native, ...extra].map(async ([league, name]) => {
       if (s.id === "soccer" && isIntercontinentalCup(league))
         return {
           matches: intercontinentalGames({ date }),
@@ -609,8 +633,8 @@ export async function scoreboard(date, sport = "all") {
                 : geRecovered ? (hasEspnData ? "ESPN / GE" : "GE") : "ESPN",
         at: good.length ? Math.min(...good.map((r) => r.at)) : null,
       };
-    }),
-  );
+    });
+  });
   const results = await Promise.all(jobs);
   if (results.every((r) => r.at === null))
     throw new Error(
@@ -680,6 +704,9 @@ export async function scoreboard(date, sport = "all") {
 // ─── Route handler ────────────────────────────────────────────────────────────
 export async function route(url) {
   const q = url.searchParams;
+  if (["/api/standings", "/api/league-games", "/api/team-search", "/api/teams", "/api/team"].includes(url.pathname)) {
+    await primeCustomLeagues().catch(() => {});
+  }
   if (url.pathname === "/api/appearance")
     return [200, await studioSetting("appearance", defaultAppearance).catch(() => defaultAppearance)];
   if (url.pathname === "/api/other-sports") {
@@ -976,12 +1003,14 @@ export async function route(url) {
           ...s,
           leagues: leagueItems(s)
             .filter(([id]) => s.id !== "soccer" || visible(id))
-            .map(([id, name]) => ({
+            .map(([id, name]) => {
+              const saved = overrideByKey.get(`${s.id}:${id}`);
+              return {
               id,
               name,
-              logo: overrideByKey.get(`${s.id}:${id}`)?.has_upload
+              logo: saved?.has_upload
                 ? `/api/league-logo?sport=${encodeURIComponent(s.id)}&id=${encodeURIComponent(id)}`
-                : overrideByKey.get(`${s.id}:${id}`)?.logo_url || `/api/league-logo?sport=${encodeURIComponent(s.id)}&id=${encodeURIComponent(id)}`,
+                : saved?.logo_url || `/api/league-logo?sport=${encodeURIComponent(s.id)}&id=${encodeURIComponent(id)}`,
               statistics: leagueStatisticsConfig(s.id, id) || undefined,
               hasKnockout: s.id === "soccer" && KNOCKOUT_LEAGUES.has(id),
               tournamentFormat:
@@ -993,8 +1022,11 @@ export async function route(url) {
               tournamentSource: ECUADOR_CUPS[id]?.page,
               teamLeague:
                 !["tennis", "table-tennis"].includes(s.id) &&
-                (s.id !== "soccer" || SOCCER_TEAM_LEAGUES.has(id)),
-            })),
+                (s.id !== "soccer" || SOCCER_TEAM_LEAGUES.has(id) || Boolean(saved?.parent_id)),
+              parentId: saved?.parent_id || undefined,
+              divisionLevel: saved?.division_level ?? undefined,
+            };
+            }),
         })),
         soccerRegions: SOCCER_REGIONS.map((region) => ({
           ...region,
@@ -2132,6 +2164,7 @@ export async function handler(req, res) {
       const date = dayInBrazil(new Date()),
         prior = new Date(date + "T12:00:00Z");
       prior.setUTCDate(prior.getUTCDate() - 1);
+      const favoritesOnly = requestUrl.searchParams.get("scope") === "favorites";
       const selected = summarySports(row.preferences, teams).filter((id) =>
         SPORTS.some((s) => s.id === id),
       );
@@ -2143,9 +2176,11 @@ export async function handler(req, res) {
             ),
           ),
         ),
-        selected.length
-          ? fetchNews().catch(() => ({ articles: [], unavailable: true }))
-          : Promise.resolve({ articles: [] }),
+        favoritesOnly
+          ? Promise.resolve({ articles: [] })
+          : selected.length
+            ? fetchNews().catch(() => ({ articles: [], unavailable: true }))
+            : Promise.resolve({ articles: [] }),
       ]);
       const good = scores
         .filter((r) => r.status === "fulfilled")
@@ -2720,6 +2755,144 @@ export async function handler(req, res) {
     } catch {
       res.statusCode = 404;
       return res.end(JSON.stringify({ error: "Logo indisponível." }));
+    }
+  }
+  if (requestUrl.pathname === "/api/admin/league-discovery") {
+    res.setHeader("Cache-Control", "no-store");
+    if (!(await adminAuthorized(req.headers?.authorization))) {
+      res.statusCode = 401;
+      return res.end(JSON.stringify({ error: "Acesso administrativo não autorizado." }));
+    }
+    if (req.method !== "GET") {
+      res.statusCode = 405; res.setHeader("Allow", "GET");
+      return res.end(JSON.stringify({ error: "Método não permitido." }));
+    }
+    try {
+      const name = String(requestUrl.searchParams.get("name") || "");
+      const sport = String(requestUrl.searchParams.get("sport") || "soccer");
+      const parent = String(requestUrl.searchParams.get("parent") || "");
+      const season = Number(requestUrl.searchParams.get("season")) || new Date().getUTCFullYear();
+      const country = requestUrl.searchParams.get("country") || countryForLeague(sport, parent);
+      const result = await discoverLeagueCandidates({ query: name, sport, country, season });
+      return res.end(JSON.stringify(result));
+    } catch (error) {
+      res.statusCode = 400;
+      return res.end(JSON.stringify({ error: String(error?.message || "Falha na busca.").slice(0, 200) }));
+    }
+  }
+  if (requestUrl.pathname === "/api/admin/league-discovery-probe") {
+    res.setHeader("Cache-Control", "no-store");
+    if (!(await adminAuthorized(req.headers?.authorization))) {
+      res.statusCode = 401;
+      return res.end(JSON.stringify({ error: "Acesso administrativo não autorizado." }));
+    }
+    if (req.method !== "GET") {
+      res.statusCode = 405; res.setHeader("Allow", "GET");
+      return res.end(JSON.stringify({ error: "Método não permitido." }));
+    }
+    try {
+      const sport = String(requestUrl.searchParams.get("sport") || "soccer");
+      const slug = String(requestUrl.searchParams.get("slug") || "");
+      const season = Number(requestUrl.searchParams.get("season")) || new Date().getUTCFullYear();
+      const probe = await probeEspnLeague({ sport, slug, season });
+      return res.end(JSON.stringify(probe));
+    } catch (error) {
+      res.statusCode = 400;
+      return res.end(JSON.stringify({ error: String(error?.message || "Falha ao consultar liga.").slice(0, 200) }));
+    }
+  }
+  if (requestUrl.pathname === "/api/admin/league-divisions") {
+    res.setHeader("Cache-Control", "no-store");
+    if (!(await adminAuthorized(req.headers?.authorization))) {
+      res.statusCode = 401;
+      return res.end(JSON.stringify({ error: "Acesso administrativo não autorizado." }));
+    }
+    if (req.method !== "POST") {
+      res.statusCode = 405; res.setHeader("Allow", "POST");
+      return res.end(JSON.stringify({ error: "Método não permitido." }));
+    }
+    try {
+      const body = await requestJson(req, 60000);
+      const sport = String(body.sport || "soccer");
+      const parentId = String(body.parentId || "");
+      const season = Number(body.season) || new Date().getUTCFullYear();
+      const candidate = body.candidate && typeof body.candidate === "object" ? body.candidate : null;
+      const probe = body.probe && typeof body.probe === "object" ? body.probe : null;
+      const parent = await leagueConfig(sport, parentId);
+      if (!parent) throw new Error("Liga-mãe não encontrada.");
+      const name = validateDivisionName(body.name, { parentName: parent.name });
+      if (!candidate?.id) throw new Error("Selecione uma liga encontrada na busca.");
+      const slug = String(candidate.provider === "espn" ? candidate.id : candidate.slug || probe?.slug || "");
+      if (!/^[a-z0-9][a-z0-9._-]{0,79}$/i.test(slug))
+        throw new Error("A liga selecionada não tem um código ESPN válido para importar jogos.");
+      if (candidate.sport && candidate.sport !== sport)
+        throw new Error("A liga encontrada pertence a outro esporte.");
+
+      // Re-probe server-side to avoid trusting only client-provided counts.
+      const verifiedProbe = await probeEspnLeague({ sport, slug, season }).catch(() => probe || {});
+      const discovery = buildDivisionDiscovery({ candidate: { ...candidate, id: slug, provider: "espn", sport }, probe: verifiedProbe, season });
+      const logoUrl = typeof (candidate.logo || body.logo_url) === "string" ? String(candidate.logo || body.logo_url) : "";
+      let safeLogo = "";
+      try { const u = new URL(logoUrl); if (u.protocol === "https:" && !u.username && !u.password) safeLogo = u.href; } catch {}
+      await saveLeague({
+        sport,
+        id: slug,
+        name,
+        logo_url: safeLogo,
+        parent_id: parentId,
+        division_level: Number(body.division_level) || 1,
+        discovery,
+      });
+
+      const imported = { teams: 0, fixtures: 0, broadcasts: "guide" };
+      const warnings = [];
+      if (body.importTeams !== false) {
+        try {
+          const raw = await json(`${ESPN}/${encodeURIComponent(sport)}/${encodeURIComponent(slug)}/teams?limit=1000&lang=pt&region=br`);
+          const teams = (raw?.sports?.[0]?.leagues?.[0]?.teams || [])
+            .map((entry) => entry?.team || entry)
+            .filter((team) => team?.id && team?.displayName);
+          for (const team of teams.slice(0, 80)) {
+            const logo = team?.logos?.find((l) => l.rel?.includes("default"))?.href || team?.logos?.[0]?.href || "";
+            const teamLogo = /^https:\/\//.test(String(logo)) ? String(logo) : "";
+            const id = String(team.id);
+            const existing = await getTeam(id).catch(() => null);
+            if (existing && String(existing.league || "") && String(existing.league) !== slug) continue;
+            await saveTeam({
+              id,
+              name: String(team.displayName || team.name),
+              sport,
+              league: slug,
+              logo: teamLogo,
+              description: "",
+              city: "",
+              stadium: "",
+              website: "",
+              colors: [],
+              honours: [],
+            }).then(() => { imported.teams += 1; }).catch(() => {});
+          }
+        } catch (error) {
+          warnings.push(`Times não importados automaticamente: ${String(error?.message || "falha na consulta").slice(0, 120)}`);
+        }
+      }
+      imported.fixtures = Number(verifiedProbe?.fixtures) || 0;
+      if (!verifiedProbe?.available) warnings.push("A ESPN respondeu, mas não confirmou times/jogos para esta divisão agora. O cadastro foi criado e pode ser ajustado.");
+      if (verifiedProbe?.warnings?.length) warnings.push(...verifiedProbe.warnings);
+
+      await recordAdminActivitySafely("league_division_created", `Divisão criada: ${sport}/${slug} (${name})`);
+      try { await clearAllCaches(); } catch {}
+      return res.end(JSON.stringify({
+        ok: true,
+        league: { sport, id: slug, name, parentId },
+        discovery,
+        imported,
+        warnings,
+        message: "Divisão criada. Jogos e classificação usam o código ESPN quando disponíveis; transmissões usam o guia da liga-mãe até haver confirmação específica.",
+      }));
+    } catch (error) {
+      res.statusCode = 400;
+      return res.end(JSON.stringify({ error: String(error?.message || "Não foi possível criar a divisão.").slice(0, 220) }));
     }
   }
   if (requestUrl.pathname === "/api/admin/leagues") {

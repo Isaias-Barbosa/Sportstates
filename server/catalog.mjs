@@ -190,10 +190,33 @@ export const SPORTS = [
   },
   { id: "judo", name: "Judô", icon: "🥋", leagues: [] },
 ];
+// Custom leagues (including divisions created in the admin) are stored in Neon.
+// They are mirrored here so the many synchronous catalog lookups keep working
+// for them as soon as the league list has been loaded from the database.
+const customLeagueRegistry = new Map();
+
+export function registerCustomLeagues(rows = []) {
+  customLeagueRegistry.clear();
+  for (const row of rows) {
+    if (!row?.sport || !row?.id || !row?.name) continue;
+    customLeagueRegistry.set(`${row.sport}/${row.id}`, {
+      sport: row.sport,
+      league: row.id,
+      name: row.name,
+      custom: true,
+    });
+  }
+}
+
+export function isCustomLeague(sport, league) {
+  return customLeagueRegistry.has(`${sport}/${league}`);
+}
+
 export function leagueFor(sport, league) {
   const s = SPORTS.find((s) => s.id === sport);
   const l = s?.leagues.find((l) => l[0] === league);
-  return l ? { sport: s.id, league: l[0], name: l[1] } : null;
+  if (l) return { sport: s.id, league: l[0], name: l[1] };
+  return customLeagueRegistry.get(`${sport}/${league}`) || null;
 }
 
 // Single source of truth for the gender selectors. These IDs are unique across

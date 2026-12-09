@@ -1,4 +1,5 @@
 -- Executar na branch de desenvolvimento do Neon antes de testar o cadastro.
+-- A migração é idempotente: pode ser executada novamente sem apagar dados.
 CREATE TABLE IF NOT EXISTS public.sport_leagues (
   sport TEXT NOT NULL,
   id TEXT NOT NULL,
@@ -6,9 +7,22 @@ CREATE TABLE IF NOT EXISTS public.sport_leagues (
   logo_url TEXT NOT NULL DEFAULT '',
   logo_data BYTEA,
   logo_mime TEXT,
+  parent_id TEXT,
+  division_level INTEGER,
+  discovery JSONB NOT NULL DEFAULT '{}'::jsonb,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (sport, id),
   CONSTRAINT sport_leagues_logo_size CHECK (logo_data IS NULL OR octet_length(logo_data) <= 262144),
-  CONSTRAINT sport_leagues_logo_type CHECK (logo_mime IS NULL OR logo_mime IN ('image/png','image/jpeg','image/webp'))
+  CONSTRAINT sport_leagues_logo_type CHECK (logo_mime IS NULL OR logo_mime IN ('image/png','image/jpeg','image/webp')),
+  CONSTRAINT sport_leagues_division_level CHECK (division_level IS NULL OR division_level BETWEEN 1 AND 20),
+  CONSTRAINT sport_leagues_discovery_object CHECK (jsonb_typeof(discovery) = 'object')
 );
+
+-- Bancos criados antes das divisões recebem as colunas novas sem perder dados.
+ALTER TABLE public.sport_leagues ADD COLUMN IF NOT EXISTS parent_id TEXT;
+ALTER TABLE public.sport_leagues ADD COLUMN IF NOT EXISTS division_level INTEGER;
+ALTER TABLE public.sport_leagues ADD COLUMN IF NOT EXISTS discovery JSONB NOT NULL DEFAULT '{}'::jsonb;
+
+CREATE INDEX IF NOT EXISTS sport_leagues_parent_idx
+  ON public.sport_leagues (sport, parent_id);
