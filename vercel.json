@@ -44,7 +44,7 @@
     }
   ],
   "functions": {
-    "api/index.mjs": { "includeFiles": "data/*.json*" },
+    "api/index.mjs": { "includeFiles": "data/*.json*", "maxDuration": 60 },
     "api/share.mjs": {
       "includeFiles": "dist/index.html",
       "maxDuration": 30
@@ -52,5 +52,11 @@
     "api/share-image.mjs": {
       "maxDuration": 30
     }
-  }
+  },
+  "crons": [
+    {
+      "path": "/api/cron/divisions",
+      "schedule": "0 7 * * *"
+    }
+  ]
 }

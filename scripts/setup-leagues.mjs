@@ -32,5 +32,29 @@ if (process.env.VERCEL_ENV === "production" || process.argv.includes("--apply"))
       ON public.sport_leagues (sport, parent_id)`,
   ]);
 
+  // Canonical team identity (provider + provider_team_id) so divisions can
+  // de-duplicate imported teams even though sport_teams.id remains the PK.
+  try {
+    const [teamsTable] = await sql`SELECT to_regclass('public.sport_teams') AS name`;
+    if (teamsTable?.name) {
+      await sql`ALTER TABLE public.sport_teams ADD COLUMN IF NOT EXISTS provider TEXT NOT NULL DEFAULT ''`;
+      await sql`ALTER TABLE public.sport_teams ADD COLUMN IF NOT EXISTS provider_team_id TEXT NOT NULL DEFAULT ''`;
+      await sql`UPDATE public.sport_teams
+        SET provider='espn', provider_team_id=id
+        WHERE provider='' AND sport='soccer' AND id ~ '^[0-9]{1,12}$'`;
+      await sql`UPDATE public.sport_teams
+        SET provider_team_id=id
+        WHERE provider<>'' AND provider_team_id=''`;
+      await sql`CREATE UNIQUE INDEX IF NOT EXISTS sport_teams_identity_idx
+        ON public.sport_teams (sport, league, provider, provider_team_id)
+        WHERE provider <> '' AND provider_team_id <> ''`;
+    }
+  } catch (error) {
+    console.warn(
+      "Identidade de times não migrada:",
+      String(error?.message || error).slice(0, 160),
+    );
+  }
+
   console.log("Ligas e divisões preparadas. Cadastros anteriores preservados.");
 } else console.log("Ligas e divisões: configuração reservada à produção.");

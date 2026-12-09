@@ -1,5 +1,6 @@
 import { XMLParser } from "fast-xml-parser";
 import { createCache } from "./cache.mjs";
+import { registeredCustomLeagues } from "./catalog.mjs";
 
 export const NEWS_SOURCES = [
   {
@@ -319,14 +320,57 @@ async function loadFeed(feed, source, fetcher) {
       : utf8;
   return source.format === "HTML" ? parseCbfNewsHtml(text, source) : parseNewsFeed(text, source);
 }
+/**
+ * Adds ESPN news feeds for custom soccer leagues/divisions registered from
+ * Neon. Native feeds are de-duplicated so the static catalog is not repeated.
+ */
+export function customLeagueNewsSources() {
+  const espn = NEWS_SOURCES.find((source) => source.id === "espn");
+  const known = new Set((espn?.feeds || []).map((feed) => feed.url));
+  const feeds = [];
+  for (const league of registeredCustomLeagues()) {
+    if (league.sport !== "soccer") continue;
+    if (!/^[a-z0-9][a-z0-9._-]{0,79}$/i.test(league.league)) continue;
+    const url = `https://site.api.espn.com/apis/site/v2/sports/soccer/${encodeURIComponent(league.league)}/news?lang=pt&region=br&limit=30`;
+    if (known.has(url)) continue;
+    known.add(url);
+    feeds.push({ url, sport: "soccer" });
+    if (feeds.length >= 12) break;
+  }
+  return feeds.length
+    ? [
+        {
+          id: "espn-custom",
+          name: "ESPN · ligas personalizadas",
+          url: "https://www.espn.com.br/",
+          format: "API",
+          domains: ["espn.com.br", "espn.com"],
+          feeds,
+        },
+      ]
+    : [];
+}
 export function createNewsService({
   fetcher = fetch,
   cache = createCache(),
   sources = NEWS_SOURCES,
+  extraSources,
 } = {}) {
   return async () => {
+    const dynamic =
+      typeof extraSources === "function"
+        ? extraSources()
+        : Array.isArray(extraSources)
+          ? extraSources
+          : [];
+    const seen = new Set();
+    const active = [...sources, ...dynamic].filter((source) => {
+      if (!source?.id || seen.has(source.id)) return false;
+      seen.add(source.id);
+      return true;
+    });
     const results = await Promise.all(
-      sources.map(async (source) => {
+      active.map(async (source) => {
         const parts = await Promise.allSettled(
           source.feeds.map((feed) =>
             cache(
@@ -380,4 +424,4 @@ export function createNewsService({
     };
   };
 }
-export const fetchNews = createNewsService();
+export const fetchNews = createNewsService({ extraSources: customLeagueNewsSources });

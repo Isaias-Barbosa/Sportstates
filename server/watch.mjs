@@ -342,21 +342,37 @@ WATCH_DIRECTORY['soccer/rus.cup'] = [
 // Divisions inherit the parent league's broadcast guide until a specific guide
 // is reviewed. The map is filled from saved league metadata.
 const DIVISION_PARENT = new Map();
+const DIVISION_BROADCASTS = new Map();
 export function registerDivisionParents(rows = []) {
+  DIVISION_PARENT.clear();
+  DIVISION_BROADCASTS.clear();
   for (const row of rows) {
-    if (!row?.sport || !row?.id || !row?.parent_id) continue;
-    DIVISION_PARENT.set(`${row.sport}/${row.id}`, `${row.sport}/${row.parent_id}`);
+    if (!row?.sport || !row?.id) continue;
+    if (row.parent_id)
+      DIVISION_PARENT.set(`${row.sport}/${row.id}`, `${row.sport}/${row.parent_id}`);
+    const guides = Array.isArray(row.discovery?.broadcasts)
+      ? row.discovery.broadcasts
+      : [];
+    if (guides.length)
+      DIVISION_BROADCASTS.set(
+        `${row.sport}/${row.id}`,
+        guides.map((link) => ({ ...link })),
+      );
+    else DIVISION_BROADCASTS.delete(`${row.sport}/${row.id}`);
   }
 }
 
 export function competitionWatchLinks(match) {
  if(match.sport==='soccer'&&Object.hasOwn(UEFA_GUIDES,match.league)&&!isUefa2026(match))return [UEFA_GUIDES[match.league]];
  const key = match.sport + "/" + match.league;
- let links = [...(WATCH_DIRECTORY[key] || [])];
+ const own = DIVISION_BROADCASTS.get(key) || [];
+ let links = own.length ? own : [...(WATCH_DIRECTORY[key] || [])];
  if (!links.length) {
   const parent = DIVISION_PARENT.get(key);
   if (parent) {
-   const inherited = WATCH_DIRECTORY[parent] || [];
+   const inherited = DIVISION_BROADCASTS.get(parent)?.length
+    ? DIVISION_BROADCASTS.get(parent)
+    : WATCH_DIRECTORY[parent] || [];
    links = inherited.map((link) => ({
     ...link,
     note: `${link.note || "Guia da competição-mãe."} Guia herdado da liga-mãe; confira se esta divisão aparece na mesma programação.`,

@@ -50,6 +50,29 @@ const getSql = () => {
   if (!process.env.DATABASE_URL) throw new Error("Banco Neon não configurado.");
   return neon(process.env.DATABASE_URL);
 };
+let teamIdentitySchema;
+function ensureTeamIdentitySchema(sql) {
+  if (!teamIdentitySchema) {
+    teamIdentitySchema = (async () => {
+      await sql`ALTER TABLE sport_teams ADD COLUMN IF NOT EXISTS provider text NOT NULL DEFAULT ''`;
+      await sql`ALTER TABLE sport_teams ADD COLUMN IF NOT EXISTS provider_team_id text NOT NULL DEFAULT ''`;
+      await sql`CREATE UNIQUE INDEX IF NOT EXISTS sport_teams_identity_idx ON sport_teams (sport, league, provider, provider_team_id) WHERE provider <> '' AND provider_team_id <> ''`;
+    })().catch((error) => {
+      teamIdentitySchema = null;
+      throw error;
+    });
+  }
+  return teamIdentitySchema;
+}
+/** Canonical provider identity lookup, independent of the primary key. */
+export async function findTeamByIdentity({ sport, provider, providerTeamId: providerKey }) {
+  if (!sport || !provider || !providerKey) return [];
+  const sql = getSql();
+  await ensureTeamIdentitySchema(sql).catch(() => {});
+  return sql`SELECT id, name, sport, league FROM sport_teams
+    WHERE sport=${sport} AND provider=${provider} AND provider_team_id=${providerKey}
+    ORDER BY updated_at DESC LIMIT 5`;
+}
 const validId = validProfileId;
 export function validateHonours(honours) {
   if (
@@ -109,6 +132,15 @@ export async function saveTeam(p) {
   )
     throw new Error("Liga, cores ou títulos inválidos.");
   const id = teamProfileId(p.id, sport, league);
+  const identityProvider = /^[a-z0-9._-]{1,40}$/i.test(String(p.provider || ""))
+    ? String(p.provider).toLowerCase()
+    : sport === "soccer" && /^\d{1,12}$/.test(id)
+      ? "espn"
+      : "";
+  const identityKey = String(
+    p.provider_team_id ||
+      (identityProvider === "espn" && /^\d{1,12}$/.test(id) ? providerTeamId(id) : ""),
+  ).slice(0, 80);
   const name = String(p.name || "").trim(),
     city = String(p.city || "").trim(),
     stadium = String(p.stadium || "").trim(),
@@ -141,8 +173,16 @@ export async function saveTeam(p) {
     }
   }
   const sql = getSql();
+  await ensureTeamIdentitySchema(sql).catch(() => {});
+  if (identityProvider && identityKey) {
+    const duplicate = await sql`SELECT id FROM sport_teams
+      WHERE sport=${sport} AND league=${league} AND provider=${identityProvider}
+        AND provider_team_id=${identityKey} AND id<>${id} LIMIT 1`;
+    if (duplicate.length)
+      throw new Error("Este time já está cadastrado nesta liga por outro cadastro.");
+  }
   const saved =
-    await sql`INSERT INTO sport_teams (id,name,logo,description,city,stadium,stadium_image,website,sport,league,colors,honours) VALUES (${id},${name},${logo},${description},${city},${stadium},${stadiumImage},${website},${sport},${league},${JSON.stringify(colors)}::jsonb,${JSON.stringify(honours.map((h) => h.trim()))}::jsonb) ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name,logo=EXCLUDED.logo,description=EXCLUDED.description,city=EXCLUDED.city,stadium=EXCLUDED.stadium,stadium_image=EXCLUDED.stadium_image,website=EXCLUDED.website,sport=EXCLUDED.sport,league=EXCLUDED.league,colors=EXCLUDED.colors,honours=EXCLUDED.honours,updated_at=now() WHERE sport_teams.sport=EXCLUDED.sport RETURNING id`;
+    await sql`INSERT INTO sport_teams (id,name,logo,description,city,stadium,stadium_image,website,sport,league,colors,honours,provider,provider_team_id) VALUES (${id},${name},${logo},${description},${city},${stadium},${stadiumImage},${website},${sport},${league},${JSON.stringify(colors)}::jsonb,${JSON.stringify(honours.map((h) => h.trim()))}::jsonb,${identityProvider},${identityKey}) ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name,logo=EXCLUDED.logo,description=EXCLUDED.description,city=EXCLUDED.city,stadium=EXCLUDED.stadium,stadium_image=EXCLUDED.stadium_image,website=EXCLUDED.website,sport=EXCLUDED.sport,league=EXCLUDED.league,colors=EXCLUDED.colors,honours=EXCLUDED.honours,provider=EXCLUDED.provider,provider_team_id=EXCLUDED.provider_team_id,updated_at=now() WHERE sport_teams.sport=EXCLUDED.sport RETURNING id`;
   if (!saved.length)
     throw new Error("Este ID já pertence a um time de outro esporte.");
 }

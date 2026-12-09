@@ -212,6 +212,11 @@ export function isCustomLeague(sport, league) {
   return customLeagueRegistry.has(`${sport}/${league}`);
 }
 
+/** Snapshot of the leagues mirrored from Neon (native overrides + divisions). */
+export function registeredCustomLeagues() {
+  return [...customLeagueRegistry.values()];
+}
+
 export function leagueFor(sport, league) {
   const s = SPORTS.find((s) => s.id === sport);
   const l = s?.leagues.find((l) => l[0] === league);
