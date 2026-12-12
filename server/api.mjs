@@ -1,7 +1,7 @@
 import { providers, defaultLeagueSources, listLeagueRoutes, validateLeagueRoutes, saveLeagueRoutes, preferredLeagueData, externalMatch, checkLeagueProvider } from "./league-providers.mjs";
 import { defaultAppearance, studioSetting, saveStudioSetting, validateAppearance, validateSources, readCustomSource, validatePlayerEdit, withPlayerEdit, searchEspnPlayers, espnPlayer, sourceRequest } from "./admin-studio.mjs";
 import { isNationalCompetition, nationalEvents, nationalMatchDetail, nationalMonthlyGames, nationalPlayer, nationalSnapshotAt, nationalStandings, nationalTeamCompetitions } from "./national-football.mjs";
-import { isIntercontinentalCup, intercontinentalGames, intercontinentalDetail, intercontinentalStandings, intercontinentalHeadToHead, intercontinentalSnapshotAt } from "./intercontinental-cup.mjs";
+import { isIntercontinentalCup, intercontinentalGames, intercontinentalDetail, intercontinentalStandings, intercontinentalHeadToHead } from "./intercontinental-cup.mjs";
 import { isClubWorldWomen, clubWorldWomenGames, clubWorldWomenDetail, clubWorldWomenStandings, clubWorldWomenSnapshotAt } from "./club-world-volleyball.mjs";
 import { getProviderSettings, runtimeProviderSettings, saveProviderSettings, validateProviderSettings } from "./provider-settings.mjs";
 import { pushConfig, pushCronAuthorized, validatePushDevice, savePushDevice, removePushDevice, testPushDevice, runPushMonitor } from "./web-push.mjs";
@@ -429,17 +429,32 @@ export async function scoreboard(date, sport = "all") {
       .filter((row) => !nativeIds.has(row.id))
       .map((row) => [row.id, row.name]);
     return [...native, ...extra].map(async ([league, name]) => {
-      if (s.id === "soccer" && isIntercontinentalCup(league))
-        return {
-          matches: intercontinentalGames({ date }),
-          failed: false,
-          stale: false,
-          sport: s.id,
-          league,
-          name,
-          provider: "FIFA · calendário local",
-          at: Date.parse(intercontinentalSnapshotAt),
-        };
+      if (s.id === "soccer" && isIntercontinentalCup(league)) {
+        try {
+          const ic = await intercontinentalGames({ date });
+          return {
+            matches: ic.matches,
+            failed: false,
+            stale: ic.stale,
+            sport: s.id,
+            league,
+            name,
+            provider: "ESPN / FIFA",
+            at: ic.at,
+          };
+        } catch {
+          return {
+            matches: [],
+            failed: true,
+            stale: false,
+            sport: s.id,
+            league,
+            name,
+            provider: "ESPN / FIFA",
+            at: Date.now(),
+          };
+        }
+      }
       if (s.id === "volleyball" && isClubWorldWomen(league))
         return {
           matches: clubWorldWomenGames({ date }),
@@ -1118,10 +1133,15 @@ export async function route(url) {
   if (url.pathname === "/api/standings") {
     const config = leagueFor(q.get("sport"), q.get("league"));
     if (!config) return [400, { error: "Competição inválida." }];
-    if (config.sport === "soccer" && isIntercontinentalCup(config.league))
-      return q.has("season") && q.get("season") !== "2026"
-        ? [400, { error: "O calendário disponível é da edição de 2026." }]
-        : [200, intercontinentalStandings()];
+    if (config.sport === "soccer" && isIntercontinentalCup(config.league)) {
+      if (q.has("season") && q.get("season") !== "2026")
+        return [400, { error: "O calendário disponível é da edição de 2026." }];
+      try {
+        return [200, await intercontinentalStandings()];
+      } catch {
+        return [503, { error: "Placar do Mundial de Clubes FIFA temporariamente indisponível." }];
+      }
+    }
     if (config.sport === "volleyball" && isClubWorldWomen(config.league))
       return [200, clubWorldWomenStandings()];
     const requestedProviderSeason = q.get("season");
@@ -1434,18 +1454,23 @@ export async function route(url) {
     if (config.sport === "soccer" && isIntercontinentalCup(config.league)) {
       if (!month.startsWith("2026-"))
         return [503, { error: "A cobertura disponível é da edição de 2026." }];
-      return [
-        200,
-        {
-          ...config,
-          month,
-          matches: intercontinentalGames({ month }),
-          partial: false,
-          stale: false,
-          fetchedAt: intercontinentalSnapshotAt,
-          source: "FIFA · calendário oficial de 2026 e transmissões verificadas",
-        },
-      ];
+      try {
+        const ic = await intercontinentalGames({ month });
+        return [
+          200,
+          {
+            ...config,
+            month,
+            matches: ic.matches,
+            partial: false,
+            stale: ic.stale,
+            fetchedAt: new Date(ic.at).toISOString(),
+            source: "ESPN / FIFA · Copa Intercontinental 2026",
+          },
+        ];
+      } catch {
+        return [503, { error: "Calendário do Mundial de Clubes FIFA temporariamente indisponível." }];
+      }
     }
     if (config.sport === "volleyball" && isClubWorldWomen(config.league)) {
       if (!month.startsWith("2026-"))
@@ -1797,7 +1822,12 @@ export async function route(url) {
     if (!config || !/^\d{1,16}$/.test(id || ""))
       return [400, { error: "Partida ou competição inválida." }];
     if (config.sport === "soccer" && isIntercontinentalCup(config.league)) {
-      const detail = intercontinentalDetail(id);
+      let detail;
+      try {
+        detail = await intercontinentalDetail(id);
+      } catch {
+        return [503, { error: "Partida do Mundial de Clubes FIFA temporariamente indisponível." }];
+      }
       if (!detail) return [404, { error: "Partida não encontrada." }];
       return url.pathname === "/api/media"
         ? [200, { highlights: [], replays: [], related: [], searchLinks: [], partial: false, message: "Vídeos não disponíveis nesta fonte.", source: "FIFA" }]

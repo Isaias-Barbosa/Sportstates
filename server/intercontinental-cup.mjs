@@ -1,6 +1,8 @@
 import { dayInBrazil, normalizeEvent, normalizeSummary } from "./data.mjs";
 import { confirmedMatchWatch } from "./watch.mjs";
+import { createCache } from "./cache.mjs";
 
+const cached = createCache();
 export const INTERCONTINENTAL_LEAGUE = "fifa.intercontinental";
 export const INTERCONTINENTAL_NAME = "Mundial de Clubes FIFA";
 export const intercontinentalSnapshotAt = "2026-12-08T12:00:00Z";
@@ -10,112 +12,51 @@ const BROADCAST_SOURCE =
 const FIXTURE_SOURCE =
   "https://www.fifa.com/en/articles/match-schedule-announced-qatar-2026";
 const CAZE_SOURCE = "https://www.youtube.com/@CazeTV/streams";
+const ESPN_SCOREBOARD =
+  "https://site.api.espn.com/apis/site/v2/sports/soccer/fifa.intercontinental_cup/scoreboard?dates=2026&lang=pt&region=br";
 
-const TEAMS = {
-  palmeiras: {
-    id: "2029",
-    name: "Palmeiras",
-    short: "PAL",
-    logo: "https://a.espncdn.com/i/teamlogos/soccer/500/2029.png",
-  },
-  toluca: {
-    id: "223",
-    name: "Toluca",
-    short: "TOL",
-    logo: "https://a.espncdn.com/i/teamlogos/soccer/500/223.png",
-  },
-  psg: {
-    id: "160",
-    name: "Paris Saint-Germain",
-    short: "PSG",
-    logo: "https://a.espncdn.com/i/teamlogos/soccer/500/160.png",
-  },
-  sundowns: {
-    id: "7084",
-    name: "Mamelodi Sundowns",
-    short: "SUN",
-    logo: "https://a.espncdn.com/i/teamlogos/soccer/500/7084.png",
-  },
-  alAhli: {
-    id: "8346",
-    name: "Al Ahli",
-    short: "AHL",
-    logo: "https://a.espncdn.com/i/teamlogos/soccer/500/8346.png",
-  },
-  auckland: {
-    id: "22344",
-    name: "Auckland FC",
-    short: "AUC",
-    logo: "https://a.espncdn.com/i/teamlogos/soccer/500/22344.png",
-  },
-};
-const TBD = { id: "", name: "A definir", short: "", logo: null };
+export const isIntercontinentalCup = (league) =>
+  league === INTERCONTINENTAL_LEAGUE;
 
-const FIXTURES = [
+const LOCAL_FIXTURES = [
   {
     id: "9000001",
-    date: "2026-08-26T15:00:00Z",
+    espnId: "401909659",
     phaseId: "africa-asia-pacific-playoff",
     phaseName: "Play-off África-Ásia-Pacífico",
-    home: "alAhli",
-    away: "auckland",
-    homeScore: 1,
-    awayScore: 0,
-    state: "finished",
-    venue: "King Abdullah Sports City, Jidá",
-    broadcasts: ["CazéTV"],
+    broadcasts: ["CazeTV"],
     broadcastSource: CAZE_SOURCE,
   },
   {
     id: "9000002",
-    date: "2026-09-19T16:00:00Z",
+    espnId: "401913270",
     phaseId: "africa-asia-pacific-cup",
     phaseName: "Copa África-Ásia-Pacífico",
-    home: "sundowns",
-    away: "alAhli",
-    homeScore: 2,
-    awayScore: 1,
-    state: "finished",
-    venue: "Loftus Versfeld, Pretória",
-    broadcasts: ["CazéTV"],
+    broadcasts: ["CazeTV"],
     broadcastSource: CAZE_SOURCE,
   },
   {
     id: "9000003",
-    date: "2026-12-09T17:00:00Z",
+    espnId: "401931552",
     phaseId: "derby-das-americas",
     phaseName: "Dérbi das Américas",
-    home: "palmeiras",
-    away: "toluca",
-    state: "scheduled",
-    venue: "Estádio Jassim Bin Hamad, Doha",
-    broadcasts: ["Globo", "SporTV", "GE TV", "Globoplay", "CazéTV"],
+    broadcasts: ["Globo", "SporTV", "GE TV", "Globoplay", "CazeTV"],
     broadcastSource: BROADCAST_SOURCE,
   },
   {
     id: "9000004",
-    date: "2026-12-12T17:00:00Z",
+    espnId: "401931575",
     phaseId: "challenger-cup",
     phaseName: "Copa Challenger",
-    home: "sundowns",
-    away: "tbd",
-    note: "Vencedor de Palmeiras x Toluca",
-    state: "scheduled",
-    venue: "Estádio Jassim Bin Hamad, Doha",
-    broadcasts: ["CazéTV"],
+    broadcasts: ["CazeTV"],
     broadcastSource: CAZE_SOURCE,
   },
   {
     id: "9000005",
-    date: "2026-12-16T16:00:00Z",
+    espnId: "401931554",
     phaseId: "final",
     phaseName: "Final",
-    home: "psg",
-    away: "tbd",
-    note: "Vencedor da Copa Challenger",
-    state: "scheduled",
-    venue: "Estádio Ahmad Bin Ali, Al Rayyan",
-    broadcasts: ["Globo", "SporTV", "GE TV", "Globoplay", "CazéTV"],
+    broadcasts: ["Globo", "SporTV", "GE TV", "Globoplay", "CazeTV"],
     broadcastSource: BROADCAST_SOURCE,
   },
 ];
@@ -128,186 +69,196 @@ const PHASES = [
   ["final", "Final"],
 ];
 
-const teamFor = (key) => (key === "tbd" ? TBD : TEAMS[key] || TBD);
-
-function competitor(side, key, score, finished) {
-  const team = teamFor(key);
-  return {
-    homeAway: side,
-    team: {
-      id: team.id,
-      displayName: team.name,
-      abbreviation: team.short,
-      logo: team.logo,
+async function fetchEspn() {
+  const r = await cached(
+    "soccer:intercontinental:espn:scoreboard:v1",
+    (raw) => {
+      const events = raw?.events || [];
+      return events.some((e) => e?.status?.type?.state === "in") ? 15000 : 60000;
     },
-    score: finished && score != null ? String(score) : null,
-    winner: false,
-  };
-}
-
-function eventFor(fixture) {
-  const finished = fixture.state === "finished";
-  const home = teamFor(fixture.home);
-  const away = teamFor(fixture.away);
-  const competitors = [
-    competitor("home", fixture.home, fixture.homeScore, finished),
-    competitor("away", fixture.away, fixture.awayScore, finished),
-  ];
-  if (finished) {
-    const homeWon = Number(fixture.homeScore) > Number(fixture.awayScore);
-    competitors[0].winner = homeWon;
-    competitors[1].winner = !homeWon;
-  }
-  return {
-    id: fixture.id,
-    date: fixture.date,
-    name: `${home.name} x ${away.name}`,
-    season: {
-      year: 2026,
-      slug: fixture.phaseId,
-      type: { name: fixture.phaseName },
+    async () => {
+      const res = await fetch(ESPN_SCOREBOARD, {
+        cache: "no-store",
+        signal: AbortSignal.timeout(10000),
+        headers: { Accept: "application/json" },
+      });
+      if (!res.ok) throw Error("Placar da Copa Intercontinental indisponível.");
+      return res.json();
     },
-    competitions: [
-      {
-        date: fixture.date,
-        competitors,
-        venue: { fullName: fixture.venue },
-        status: {
-          type: {
-            state: finished ? "post" : "pre",
-            completed: finished,
-            name: finished ? "STATUS_FULL_TIME" : "STATUS_SCHEDULED",
-            description: finished ? "Encerrado" : "Agendado",
-            shortDetail: finished ? "Encerrado" : "Agendado",
-          },
-          displayClock: "",
-          period: 0,
-        },
-        broadcasts: [
-          { country: "BR", names: fixture.broadcasts || [] },
-        ],
-        timeValid: true,
-      },
-    ],
-    sourceUrl: FIXTURE_SOURCE,
-  };
-}
-
-const MATCHES = new Map(
-  FIXTURES.map((fixture) => {
-    const match = normalizeEvent(
-      eventFor(fixture),
-      "soccer",
-      INTERCONTINENTAL_LEAGUE,
-      INTERCONTINENTAL_NAME,
-    );
-    return [
-      fixture.id,
-      {
-        ...match,
-        watch: confirmedMatchWatch(
-          fixture.broadcasts || [],
-          fixture.broadcastSource || BROADCAST_SOURCE,
-          REVIEWED_AT,
-        ),
-        sourceUrl: FIXTURE_SOURCE,
-      },
-    ];
-  }),
-);
-
-export const isIntercontinentalCup = (league) =>
-  league === INTERCONTINENTAL_LEAGUE;
-
-export function intercontinentalGames({ date, month } = {}) {
-  return [...MATCHES.values()].filter(
-    (match) =>
-      (!date || dayInBrazil(match.date) === date) &&
-      (!month || dayInBrazil(match.date).startsWith(month)),
+    120000,
   );
+  return r;
 }
 
-function roundFixture(fixture) {
-  const home = teamFor(fixture.home);
-  const away = teamFor(fixture.away);
-  const finished = fixture.state === "finished";
-  return {
-    id: fixture.id,
-    date: fixture.date,
-    timeConfirmed: true,
-    home: {
-      id: home.id,
-      name: home.name,
-      logo: home.logo,
-      score: finished && fixture.homeScore != null ? String(fixture.homeScore) : null,
-      penalties: null,
-    },
-    away: {
-      id: away.id,
-      name: away.id ? away.name : fixture.note || away.name,
-      logo: away.logo,
-      score: finished && fixture.awayScore != null ? String(fixture.awayScore) : null,
-      penalties: null,
-    },
-    state: fixture.state,
-    statusName: finished ? "STATUS_FULL_TIME" : "STATUS_SCHEDULED",
-    clock: "",
-    leg: null,
-  };
+function localMetaForEspn(espnEvent) {
+  const id = String(espnEvent?.id || "");
+  const byId = LOCAL_FIXTURES.find((f) => f.espnId === id);
+  if (byId) return byId;
+  const comp = espnEvent?.competitions?.[0];
+  const ids = new Set((comp?.competitors || []).map((c) => String(c?.team?.id || c?.id || "")));
+  const date = String(espnEvent?.date || "").slice(0, 10);
+  if (ids.has("2029") && ids.has("223")) return LOCAL_FIXTURES.find((f) => f.id === "9000003") || null;
+  if (date === "2026-12-12") return LOCAL_FIXTURES.find((f) => f.id === "9000004") || null;
+  if (ids.has("160")) return LOCAL_FIXTURES.find((f) => f.id === "9000005") || null;
+  return null;
 }
 
-export function intercontinentalRounds() {
-  return PHASES.map(([id, name]) => ({
-    id,
-    name,
-    fixtures: FIXTURES.filter((fixture) => fixture.phaseId === id).map(
-      roundFixture,
-    ),
-  }));
-}
-
-export function intercontinentalStandings() {
-  return {
-    sport: "soccer",
-    league: INTERCONTINENTAL_LEAGUE,
-    name: INTERCONTINENTAL_NAME,
-    groups: [],
-    rounds: intercontinentalRounds(),
-    currentRound: "derby-das-americas",
-    season: { year: 2026, name: "2026" },
-    stale: false,
-    fetchedAt: intercontinentalSnapshotAt,
-    source: "FIFA · calendário oficial e transmissões verificadas",
-    warnings: [],
-  };
-}
-
-export function intercontinentalDetail(id) {
-  const fixture = FIXTURES.find((item) => item.id === String(id));
-  const match = MATCHES.get(String(id));
-  if (!fixture || !match) return null;
-  const detail = normalizeSummary(
-    { header: eventFor(fixture) },
+function mergeEvent(espnEvent, meta) {
+  const match = normalizeEvent(
+    { ...espnEvent, id: meta.id },
     "soccer",
     INTERCONTINENTAL_LEAGUE,
     INTERCONTINENTAL_NAME,
   );
   return {
-    ...detail,
-    match,
-    warnings: [
-      "Calendário, mando de campo e transmissões organizados localmente a partir das fontes oficiais. Lances e escalações dependem da publicação da FIFA.",
-    ],
-    source: "FIFA · calendário oficial e transmissões verificadas",
-    fetchedAt: intercontinentalSnapshotAt,
-    stale: false,
+    ...match,
+    watch: confirmedMatchWatch(meta.broadcasts || [], meta.broadcastSource || BROADCAST_SOURCE, REVIEWED_AT),
+    sourceUrl: FIXTURE_SOURCE,
+    phaseId: meta.phaseId,
+    phaseName: meta.phaseName,
+    espnId: String(espnEvent?.id || meta.espnId || ""),
   };
 }
 
-export function intercontinentalHeadToHead() {
+async function mergedMatches() {
+  const r = await fetchEspn();
+  const events = Array.isArray(r.value?.events) ? r.value.events : [];
+  const byLocalId = new Map();
+  for (const event of events) {
+    const meta = localMetaForEspn(event);
+    if (!meta) continue;
+    byLocalId.set(meta.id, mergeEvent(event, meta));
+  }
+  return { matches: [...byLocalId.values()], at: r.at, stale: r.stale };
+}
+
+export async function intercontinentalGames({ date, month } = {}) {
+  const { matches, at, stale } = await mergedMatches();
+  return {
+    matches: matches.filter(
+      (match) =>
+        (!date || dayInBrazil(match.date) === date) &&
+        (!month || dayInBrazil(match.date).startsWith(month)),
+    ),
+    at,
+    stale,
+  };
+}
+
+export async function intercontinentalRounds() {
+  const { matches } = await mergedMatches();
+  return PHASES.map(([id, name]) => ({
+    id,
+    name,
+    fixtures: matches
+      .filter((match) => match.phaseId === id)
+      .sort((a, b) => String(a.date).localeCompare(String(b.date)))
+      .map(roundFixture),
+  }));
+}
+
+function roundFixture(match) {
+  const home = match.home || {};
+  const away = match.away || {};
+  const finished = match.state === "finished";
+  return {
+    id: match.id,
+    date: match.date,
+    timeConfirmed: true,
+    home: {
+      id: home.id || "",
+      name: home.name || "A definir",
+      logo: home.logo || null,
+      score: home.score ?? null,
+      penalties: home.penalties ?? null,
+    },
+    away: {
+      id: away.id || "",
+      name: away.name || "A definir",
+      logo: away.logo || null,
+      score: away.score ?? null,
+      penalties: away.penalties ?? null,
+    },
+    state: match.state,
+    statusName: match.statusName || (finished ? "STATUS_FULL_TIME" : "STATUS_SCHEDULED"),
+    clock: match.clock || "",
+    leg: null,
+  };
+}
+
+export async function intercontinentalStandings() {
+  const { matches, at, stale } = await mergedMatches();
+  const byPhase = new Map();
+  for (const match of matches) {
+    const key = match.phaseId || "other";
+    if (!byPhase.has(key)) byPhase.set(key, []);
+    byPhase.get(key).push(match);
+  }
+  const live = matches.find((m) => m.state === "live");
+  const next = matches.find((m) => m.state === "scheduled");
+  return {
+    sport: "soccer",
+    league: INTERCONTINENTAL_LEAGUE,
+    name: INTERCONTINENTAL_NAME,
+    groups: [],
+    rounds: PHASES.map(([id, name]) => ({
+      id,
+      name,
+      fixtures: (byPhase.get(id) || []).sort((a, b) => String(a.date).localeCompare(String(b.date))).map(roundFixture),
+    })),
+    currentRound: live?.phaseId || next?.phaseId || "final",
+    season: { year: 2026, name: "2026" },
+    stale,
+    fetchedAt: new Date(at).toISOString(),
+    source: "ESPN · placar e fases; transmissões verificadas no Brasil",
+    warnings: [],
+  };
+}
+
+export async function intercontinentalDetail(id) {
+  const { matches, at, stale } = await mergedMatches();
+  const match = matches.find((m) => String(m.id) === String(id));
+  if (!match) return null;
+  const meta = LOCAL_FIXTURES.find((f) => f.id === String(id)) || localMetaForEspn({ id: match.espnId });
+  const espnId = match.espnId || meta?.espnId;
+  if (espnId) {
+    try {
+      const res = await fetch(
+        `https://site.web.api.espn.com/apis/site/v2/sports/soccer/fifa.intercontinental_cup/summary?event=${encodeURIComponent(espnId)}&lang=pt&region=br`,
+        { cache: "no-store", signal: AbortSignal.timeout(10000), headers: { Accept: "application/json" } },
+      );
+      if (res.ok) {
+        const raw = await res.json();
+        const detail = normalizeSummary(raw, "soccer", INTERCONTINENTAL_LEAGUE, INTERCONTINENTAL_NAME);
+        return {
+          ...detail,
+          match: { ...detail.match, id: match.id, watch: match.watch, sourceUrl: FIXTURE_SOURCE, phaseId: match.phaseId, phaseName: match.phaseName, espnId },
+          source: "ESPN · Copa Intercontinental FIFA; transmissões verificadas no Brasil",
+          fetchedAt: new Date(at).toISOString(),
+          stale,
+        };
+      }
+    } catch {
+      // fall back to merged scoreboard match below
+    }
+  }
+  return {
+    match,
+    events: [],
+    statistics: [],
+    lineups: [],
+    highlights: { winnerId: match.home?.winner ? match.home.id : match.away?.winner ? match.away.id : null, penalties: false, home: [], away: [] },
+    warnings: [],
+    source: "ESPN · Copa Intercontinental FIFA; transmissões verificadas no Brasil",
+    fetchedAt: new Date(at).toISOString(),
+    stale,
+  };
+}
+
+export async function intercontinentalHeadToHead() {
   return {
     matches: [],
     partial: true,
-    source: "FIFA · calendário do Mundial de Clubes 2026",
+    source: "ESPN · Copa Intercontinental FIFA",
   };
 }
