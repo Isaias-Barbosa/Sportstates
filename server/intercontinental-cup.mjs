@@ -161,6 +161,7 @@ function roundFixture(match) {
   const home = match.home || {};
   const away = match.away || {};
   const finished = match.state === "finished";
+  const score = (team) => (finished && team.score != null ? String(team.score) : null);
   return {
     id: match.id,
     date: match.date,
@@ -169,14 +170,14 @@ function roundFixture(match) {
       id: home.id || "",
       name: home.name || "A definir",
       logo: home.logo || null,
-      score: home.score ?? null,
+      score: score(home),
       penalties: home.penalties ?? null,
     },
     away: {
       id: away.id || "",
       name: away.name || "A definir",
       logo: away.logo || null,
-      score: away.score ?? null,
+      score: score(away),
       penalties: away.penalties ?? null,
     },
     state: match.state,
